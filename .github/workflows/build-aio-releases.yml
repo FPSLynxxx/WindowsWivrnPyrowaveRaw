@@ -42,9 +42,9 @@ jobs:
             libxkbcommon-dev libpulse-dev libasound2-dev libegl-dev libgl-dev \
             libudev-dev libsystemd-dev libavahi-client-dev \
             nlohmann-json3-dev libglm-dev libcli11-dev libboost-locale-dev libboost-dev
-          git clone --depth 1 --branch v1.4.309 https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vk-headers
-          cmake -S /tmp/vk-headers -B /tmp/vk-headers/build -DCMAKE_INSTALL_PREFIX=/usr
-          sudo cmake --install /tmp/vk-headers/build
+          # Install Granite's exact Vulkan 1.4 headers so both WiVRn and Granite share matching VK_EXT_present_timing headers
+          cmake -S external/pyrowave-vr/Granite/third_party/khronos/vulkan-headers -B /tmp/vk-headers-build -DCMAKE_INSTALL_PREFIX=/usr
+          sudo cmake --install /tmp/vk-headers-build
           curl -fsSL -o /tmp/ktx.deb "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-arm64.deb"
           sudo dpkg -i /tmp/ktx.deb || sudo apt-get install -f -y
 
