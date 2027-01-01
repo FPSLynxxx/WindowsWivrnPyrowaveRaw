@@ -69,7 +69,7 @@ jobs:
           patchelf --set-rpath '$ORIGIN/../lib' dist-steamframe-arm64/bin/wivrn
           cat > dist-steamframe-arm64/bin/wivrn-pyrowave <<'EOF'
           #!/usr/bin/env bash
-          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+          DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
           export LD_LIBRARY_PATH="${DIR}/lib:${LD_LIBRARY_PATH:-}"
           exec "${DIR}/bin/wivrn" "$@"
           EOF

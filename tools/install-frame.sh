@@ -27,8 +27,13 @@ mkdir -p "$INSTALL_DIR" "$BIN_DIR" "$APP_DIR"
 tar -xzf "$TMP_TGZ" -C "$INSTALL_DIR"
 chmod +x "${INSTALL_DIR}/bin/"* "${INSTALL_DIR}/steamframe-aio.sh" 2>/dev/null || true
 
-ln -sf "${INSTALL_DIR}/bin/wivrn-pyrowave" "${BIN_DIR}/wivrn-pyrowave"
-ln -sf "${INSTALL_DIR}/bin/wivrn-pyrowave" "${BIN_DIR}/wivrn"
+cat > "${BIN_DIR}/wivrn-pyrowave" <<EOF
+#!/usr/bin/env bash
+export LD_LIBRARY_PATH="${INSTALL_DIR}/lib:\${LD_LIBRARY_PATH:-}"
+exec "${INSTALL_DIR}/bin/wivrn" "\$@"
+EOF
+chmod +x "${BIN_DIR}/wivrn-pyrowave"
+ln -sf "${BIN_DIR}/wivrn-pyrowave" "${BIN_DIR}/wivrn"
 
 echo "[3/3] Creating Desktop & Gaming Mode launcher..."
 cat > "${APP_DIR}/wivrn-pyrowave.desktop" <<EOF
