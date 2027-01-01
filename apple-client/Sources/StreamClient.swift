@@ -37,16 +37,16 @@ private final class EyeReassembler {
     var shards: [Data?] = []
     var shardNominalLen: Int = 1360
 
-    private func assembleCurrent() -> Data {
+    private func assembleCurrent() -> Data? {
         var totalBytes = 0
-        for s in shards { totalBytes += s?.count ?? shardNominalLen }
+        for s in shards {
+            guard let d = s else { return nil }
+            totalBytes += d.count
+        }
         var full = Data(capacity: totalBytes)
-        let zeroPad = Data(repeating: 0, count: shardNominalLen)
         for s in shards {
             if let d = s {
                 full.append(d)
-            } else {
-                full.append(zeroPad)
             }
         }
         return full
@@ -56,15 +56,11 @@ private final class EyeReassembler {
         guard shardCount > 0, shardCount <= 4096, shardIdx >= 0, shardIdx < shardCount else {
             return nil
         }
-        var flushed: Data? = nil
         if frameIdx != currentFrameIdx {
             if frameIdx < currentFrameIdx && (currentFrameIdx - frameIdx) < 1000 {
                 return nil // stale out-of-order shard
             }
-            // If previous UDP frame had >=85% of shards, emit it partially so PyroWave degrades gracefully instead of dropping
-            if expectedShards > 0 && receivedCount * 100 >= expectedShards * 85 {
-                flushed = assembleCurrent()
-            }
+            // Drop incomplete frames instead of zero-padding (ATW smoothly holds the previous clean frame)
             currentFrameIdx = frameIdx
             expectedShards = shardCount
             receivedCount = 0
@@ -75,20 +71,17 @@ private final class EyeReassembler {
             receivedCount = 0
             shards = Array(repeating: nil, count: shardCount)
         }
-        if shardIdx + 1 < shardCount && payload.count > 0 {
-            shardNominalLen = payload.count
-        }
         if shards[shardIdx] == nil {
             shards[shardIdx] = payload
             receivedCount += 1
         }
-        if receivedCount == expectedShards || (isEnd && receivedCount * 100 >= expectedShards * 90) {
+        if receivedCount == expectedShards {
             let full = assembleCurrent()
             receivedCount = 0
             shards = Array(repeating: nil, count: expectedShards)
             return full
         }
-        return flushed
+        return nil
     }
 }
 
