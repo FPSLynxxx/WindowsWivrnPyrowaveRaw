@@ -60,7 +60,7 @@ jobs:
             -DWIVRN_USE_SYSTEM_BOOST=OFF \
             -DWIVRN_COMPRESS_GLB=OFF
           # Hard guard: fail immediately if PyroWave was silently disabled
-          grep -E "WIVRN_USE_PYROWAVE\s+1" build-client/wivrn_config.h
+          find build-client -name "wivrn_config.h" -exec grep -E "WIVRN_USE_PYROWAVE\s+1" {} + | grep -q .
           cmake --build build-client --parallel
 
       - name: Package Steam Frame ARM64 AIO Tarball
