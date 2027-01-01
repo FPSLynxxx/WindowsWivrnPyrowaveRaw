@@ -16,6 +16,7 @@
     "perf_overlay": true,
     "fovea_rgb444": true,
     "fovea_debug_box": false,
-    "fovea_warp": true
+    "fovea_warp": true,
+    "live_status": "Waiting for headset on TCP/UDP :9757 (mDNS _wivrn._tcp active)"
   }
 }

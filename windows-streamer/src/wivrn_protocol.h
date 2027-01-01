@@ -59,6 +59,15 @@ public:
 	        std::span<const uint8_t> pyrx_bytes,
 	        const HeadsetPose & pose);
 
+	/// Sends controller haptic rumble (`wivrn::to_headset::haptics`) to Left (0) or Right (1) hand.
+	bool send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude);
+
+	/// Sends stereo 16-bit signed PCM audio chunk (`wivrn::audio_data`) to headset speaker.
+	bool send_audio(std::span<const uint8_t> pcm_s16le);
+
+	/// Advertises speaker stream description to headset after handshake.
+	bool send_audio_description(uint32_t sample_rate, uint8_t channels);
+
 	bool is_active() const { return active_.load(); }
 	void close();
 

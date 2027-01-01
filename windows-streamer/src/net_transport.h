@@ -14,6 +14,7 @@ namespace wivrn_win
 
 class MdnsAdvertiser;
 class WiVRnProtocolSession;
+class WasapiLoopbackCapture;
 
 struct ControllerState
 {
@@ -47,6 +48,7 @@ struct WiVRnClientInfo
 	float chroma_cpd_scale = 1.25f;
 	bool fovea_debug_box = false;
 	bool eye_gaze_supported = false;
+	bool speaker_supported = false;
 	std::string system_name;
 };
 
@@ -98,6 +100,12 @@ public:
 	/// using either stock WiVRn protocol v2 shards or Apple Vision Pro WVRN shards.
 	bool send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<const uint8_t> frame_bytes);
 
+	/// Forwards OpenVR controller haptic vibration to connected WiVRn headset.
+	void send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude);
+
+	/// Returns human-readable peer IPv4 string (e.g. "192.168.1.142") when connected.
+	std::string peer_ip_string() const;
+
 private:
 	void accept_loop();
 
@@ -124,6 +132,7 @@ private:
 	std::vector<uint8_t> shard_buf_;
 	std::unique_ptr<MdnsAdvertiser> mdns_;
 	std::unique_ptr<WiVRnProtocolSession> wivrn_;
+	std::unique_ptr<WasapiLoopbackCapture> audio_cap_;
 	std::thread worker_;
 };
 

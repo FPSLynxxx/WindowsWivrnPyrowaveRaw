@@ -14,7 +14,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("menu", "install", "uninstall", "config", "status", "restart")]
+    [ValidateSet("menu", "install", "uninstall", "config", "status", "restart", "set-active")]
     [string]$Action = "menu",
 
     [string]$Resolution = "",
@@ -342,6 +342,35 @@ function Invoke-Restart {
     Write-Host "SteamVR launched. Open SteamVR -> Settings -> PyroWave VR to adjust settings." -ForegroundColor Green
 }
 
+function Invoke-SetActiveHmd {
+    Write-Host "=== Making WiVRn PyroWave the Active SteamVR HMD ===" -ForegroundColor Cyan
+    $steamCfg = Find-SteamConfigDir
+    if (-not $steamCfg) {
+        Write-Host "ERROR: Steam config directory not found." -ForegroundColor Red
+        return
+    }
+    $vrCfgPath = Join-Path $steamCfg "steamvr.vrsettings"
+    if (-not (Test-Path $vrCfgPath)) {
+        Write-Host "ERROR: $vrCfgPath not found." -ForegroundColor Red
+        return
+    }
+    $json = Get-Content $vrCfgPath -Raw | ConvertFrom-Json
+    $conflicts = @("driver_strandxr", "driver_alvr_server", "driver_virtualdesktop", "driver_null", "driver_ivry", "driver_riftcat")
+    foreach ($c in $conflicts) {
+        if ($json.PSObject.Properties.Name -contains $c) {
+            $json.$c | Add-Member -NotePropertyName "enable" -NotePropertyValue $false -Force
+            Write-Host "  Disabled conflicting virtual HMD driver: $c" -ForegroundColor Yellow
+        }
+    }
+    if (-not ($json.PSObject.Properties.Name -contains "driver_wivrn_pyrowave")) {
+        $json | Add-Member -NotePropertyName "driver_wivrn_pyrowave" -NotePropertyValue ([pscustomobject]@{})
+    }
+    $json.driver_wivrn_pyrowave | Add-Member -NotePropertyName "enable" -NotePropertyValue $true -Force
+    $json.driver_wivrn_pyrowave | Add-Member -NotePropertyName "blocked_by_safemode" -NotePropertyValue $false -Force
+    $json | ConvertTo-Json -Depth 10 | Set-Content -Path $vrCfgPath -Encoding UTF8
+    Write-Host "Enabled driver_wivrn_pyrowave as primary HMD in steamvr.vrsettings. Restart SteamVR to apply." -ForegroundColor Green
+}
+
 function Show-Menu {
     while ($true) {
         Write-Host ""
@@ -356,6 +385,7 @@ function Show-Menu {
         Write-Host "  6) Quick Preset: Vision Pro 4224x3392 (Ultra PPD + FFR)"
         Write-Host "  7) Restart SteamVR"
         Write-Host "  8) Status & Diagnostics"
+        Write-Host "  9) Make PyroWave Active HMD (disable conflicting virtual HMDs)"
         Write-Host "  0) Exit"
         $choice = Read-Host "`nSelect option"
         switch ($choice) {
@@ -367,6 +397,7 @@ function Show-Menu {
             "6" { $script:Resolution = "4224x3392"; $script:Bitrate = 300; $script:FoveaSize = 256; $script:Rgb444 = $true; $script:Warp = $true; Invoke-Config }
             "7" { Invoke-Restart }
             "8" { Invoke-Status }
+            "9" { Invoke-SetActiveHmd }
             "0" { return }
             default { Write-Host "Invalid choice." -ForegroundColor Yellow }
         }
@@ -374,10 +405,11 @@ function Show-Menu {
 }
 
 switch ($Action) {
-    "install"   { Invoke-Install }
-    "uninstall" { Invoke-Uninstall }
-    "config"    { Invoke-Config }
-    "status"    { Invoke-Status }
-    "restart"   { Invoke-Restart }
-    "menu"      { Show-Menu }
+    "install"    { Invoke-Install }
+    "uninstall"  { Invoke-Uninstall }
+    "config"     { Invoke-Config }
+    "status"     { Invoke-Status }
+    "restart"    { Invoke-Restart }
+    "set-active" { Invoke-SetActiveHmd }
+    "menu"       { Show-Menu }
 }

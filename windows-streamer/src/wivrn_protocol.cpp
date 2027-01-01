@@ -378,6 +378,7 @@ bool WiVRnProtocolSession::handshake(
 	out_info.chroma_cpd_scale = info.pyrowave.chroma_cpd_scale;
 	out_info.fovea_debug_box = info.pyrowave.fovea_debug_box;
 	out_info.eye_gaze_supported = info.eye_gaze;
+	out_info.speaker_supported = info.speaker.has_value();
 	out_info.system_name = info.system_name;
 
 	// 8. Send video_stream_description advertising 2 PyroWave eye streams
@@ -676,6 +677,40 @@ bool WiVRnProtocolSession::send_video_frame(
 		}
 	}
 	return true;
+}
+
+bool WiVRnProtocolSession::send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude)
+{
+	if (!active_.load())
+		return false;
+	std::lock_guard<std::mutex> lk(send_mtx_);
+	wivrn::to_headset::haptics h{};
+	h.id = (hand == 0) ? wivrn::device_id::LEFT_CONTROLLER_HAPTIC : wivrn::device_id::RIGHT_CONTROLLER_HAPTIC;
+	h.duration = std::chrono::nanoseconds(static_cast<int64_t>(std::max(0.0f, duration_sec) * 1e9f));
+	h.frequency = frequency_hz;
+	h.amplitude = std::clamp(amplitude, 0.0f, 1.0f);
+	return send_tcp_packet(serialize_to_headset(h));
+}
+
+bool WiVRnProtocolSession::send_audio_description(uint32_t sample_rate, uint8_t channels)
+{
+	if (!active_.load())
+		return false;
+	std::lock_guard<std::mutex> lk(send_mtx_);
+	wivrn::to_headset::audio_stream_description desc{};
+	desc.speaker = wivrn::to_headset::audio_stream_description::device{channels, sample_rate};
+	return send_tcp_packet(serialize_to_headset(desc));
+}
+
+bool WiVRnProtocolSession::send_audio(std::span<const uint8_t> pcm_s16le)
+{
+	if (!active_.load() || pcm_s16le.empty())
+		return false;
+	std::lock_guard<std::mutex> lk(send_mtx_);
+	wivrn::audio_data pkt{};
+	pkt.timestamp = steady_now_ns() + clock_offset_ns_.load();
+	pkt.payload = std::span<uint8_t>(const_cast<uint8_t *>(pcm_s16le.data()), pcm_s16le.size());
+	return send_udp_packet(serialize_to_headset(pkt));
 }
 
 void WiVRnProtocolSession::close()

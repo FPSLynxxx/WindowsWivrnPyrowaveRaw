@@ -1,5 +1,6 @@
 #include "net_transport.h"
 
+#include "audio_capture.h"
 #include "mdns_advertiser.h"
 #include "wivrn_protocol.h"
 
@@ -39,11 +40,13 @@ NetTransport::NetTransport()
 	shard_buf_.resize(sizeof(ShardHeader) + MAX_SHARD_PAYLOAD);
 	mdns_ = std::make_unique<MdnsAdvertiser>();
 	wivrn_ = std::make_unique<WiVRnProtocolSession>();
+	audio_cap_ = std::make_unique<WasapiLoopbackCapture>();
 }
 
 NetTransport::~NetTransport()
 {
 	stop();
+	audio_cap_.reset();
 	wivrn_.reset();
 	mdns_.reset();
 	WSACleanup();
@@ -124,6 +127,8 @@ void NetTransport::stop()
 	is_wivrn_client_ = false;
 	if (mdns_)
 		mdns_->stop();
+	if (audio_cap_)
+		audio_cap_->stop();
 	if (wivrn_)
 		wivrn_->close();
 	auto close_s = [](uintptr_t & s) {
@@ -209,7 +214,25 @@ void NetTransport::accept_loop()
 				connected_ = true;
 				net_log("WiVRn handshake OK: system='" + info.system_name + "' eye=" +
 				        std::to_string(info.eye_width) + "x" + std::to_string(info.eye_height) +
-				        " gaze=" + (info.eye_gaze_supported ? "1" : "0"));
+				        " gaze=" + (info.eye_gaze_supported ? "1" : "0") +
+				        " speaker=" + (info.speaker_supported ? "1" : "0"));
+
+				if (info.speaker_supported && audio_cap_)
+				{
+					uint32_t sr = 48000;
+					uint8_t ch = 2;
+					if (audio_cap_->start(
+					            [this](std::span<const uint8_t> pcm) {
+						            if (wivrn_ && is_wivrn_client_.load())
+							            wivrn_->send_audio(pcm);
+					            },
+					            sr,
+					            ch))
+					{
+						wivrn_->send_audio_description(sr, ch);
+						net_log("WASAPI loopback audio started: " + std::to_string(sr) + " Hz, " + std::to_string(ch) + " ch");
+					}
+				}
 
 				wivrn_->run_receive_loop(
 				        running_,
@@ -224,6 +247,8 @@ void NetTransport::accept_loop()
 						        controllers_[hand] = c;
 					        }
 				        });
+				if (audio_cap_)
+					audio_cap_->stop();
 				net_log("WiVRn client disconnected");
 			}
 			else
@@ -268,6 +293,24 @@ void NetTransport::accept_loop()
 			}
 		}
 	}
+}
+
+void NetTransport::send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude)
+{
+	if (connected_.load() && is_wivrn_client_.load() && wivrn_)
+		wivrn_->send_haptic(hand, duration_sec, frequency_hz, amplitude);
+}
+
+std::string NetTransport::peer_ip_string() const
+{
+	if (!connected_.load())
+		return {};
+	in_addr a{};
+	a.s_addr = peer_ipv4_;
+	char buf[INET_ADDRSTRLEN]{};
+	if (inet_ntop(AF_INET, &a, buf, sizeof(buf)))
+		return std::string(buf);
+	return {};
 }
 
 bool NetTransport::send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<const uint8_t> frame_bytes)

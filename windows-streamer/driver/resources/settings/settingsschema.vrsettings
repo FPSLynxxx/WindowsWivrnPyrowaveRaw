@@ -5,6 +5,13 @@
     "show_without_hmd": true,
     "values": [
       {
+        "name": "/settings/driver_wivrn_pyrowave/live_status",
+        "type": "string",
+        "control": "label",
+        "label": "Live Stream Status",
+        "text": "Live connection state, FPS, GPU encode time, and Peripheral vs. RAW Fovea bandwidth."
+      },
+      {
         "name": "/settings/driver_wivrn_pyrowave/bitrate_mbps",
         "type": "int",
         "control": "slider",

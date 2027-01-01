@@ -7,11 +7,15 @@
 
 #include "config.h"
 #include "live_stats.h"
+#include "mdns_advertiser.h"
 #include "net_transport.h"
 #include "pyrowave_hybrid_encoder.h"
+#include "wivrn_protocol.h"
 
 #include <openvr_driver.h>
 
+#include <winsock2.h>
+#include <ws2tcpip.h>
 #include <d3d11_1.h>
 #include <dxgi.h>
 #include <windows.h>
@@ -259,20 +263,72 @@ public:
 			if (proximity_handle_ != vr::k_ulInvalidInputComponentHandle)
 				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
 
-			// Auto-switch encoder fovea format when a stock WiVRn client connects/disconnects:
-			// Stock Steam Frame pyrowave_decoder.cpp decodes NV12 PYRX v3 without custom RGB444/warp flags.
+			// Auto-switch per-headset profile when a stock WiVRn client (Steam Frame) connects/disconnects:
+			// Stock Steam Frame pyrowave_decoder.cpp decodes NV12 PYRX v3 without custom RGB444/warp flags,
+			// and we honor the client's requested pyrowave_options (fovea_raw_size, feather, cpd, debug box).
 			const bool wivrn_mode = (net_ && net_->is_wivrn_client());
 			if (wivrn_mode != last_wivrn_mode_)
 			{
 				last_wivrn_mode_ = wivrn_mode;
 				const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
-				const bool eff_rgb444 = wivrn_mode ? false : cfg_.fovea_rgb444;
-				const bool eff_warp = wivrn_mode ? false : cfg_.fovea_warp;
+				uint16_t eff_fovea = cfg_.fovea_raw_size;
+				uint16_t eff_feather = cfg_.fovea_feather;
+				float eff_cpd = cfg_.cpd_nyquist;
+				float eff_chroma = cfg_.chroma_cpd_scale;
+				bool eff_rgb444 = cfg_.fovea_rgb444;
+				bool eff_warp = cfg_.fovea_warp;
+				if (wivrn_mode)
+				{
+					const auto wi = net_->wivrn_info();
+					eff_rgb444 = false;
+					eff_warp = false;
+					if (wi.fovea_raw_size <= 1024)
+						eff_fovea = wi.fovea_raw_size;
+					if (wi.fovea_feather <= 64)
+						eff_feather = wi.fovea_feather;
+					if (wi.cpd_nyquist >= 4.0f && wi.cpd_nyquist <= 64.0f)
+						eff_cpd = wi.cpd_nyquist;
+					if (wi.chroma_cpd_scale >= 0.5f && wi.chroma_cpd_scale <= 4.0f)
+						eff_chroma = wi.chroma_cpd_scale;
+					cfg_.fovea_debug_box = wi.fovea_debug_box;
+				}
 				if (enc_left_)
-					enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
+					enc_left_->update_runtime_params(per_eye_bps, eff_fovea, eff_feather, eff_cpd, eff_chroma, eff_rgb444, eff_warp);
 				if (enc_right_)
-					enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
-				drv_log(std::string("ClientMode: ") + (wivrn_mode ? "WiVRn (NV12 PYRX)" : "VisionPro (configured RGB444/warp)"));
+					enc_right_->update_runtime_params(per_eye_bps, eff_fovea, eff_feather, eff_cpd, eff_chroma, eff_rgb444, eff_warp);
+				drv_log(std::string("ClientProfile: ") + (wivrn_mode ? "Steam Frame / WiVRn (NV12 PYRX)" : "VisionPro (RGB444/warp)"));
+			}
+
+			// Publish 1-line live telemetry into native SteamVR Settings -> PyroWave VR tab every 1s
+			const auto now_tel = std::chrono::steady_clock::now();
+			if (now_tel - last_status_push_ >= std::chrono::seconds(1))
+			{
+				last_status_push_ = now_tel;
+				if (auto * s = vr::VRSettings())
+				{
+					char buf[256]{};
+					if (net_ && net_->is_connected())
+					{
+						const std::string ip = net_->peer_ip_string();
+						std::string name = "Apple Vision Pro";
+						if (net_->is_wivrn_client())
+						{
+							const auto wi = net_->wivrn_info();
+							name = wi.system_name.empty() ? "Steam Frame / WiVRn" : wi.system_name;
+						}
+						std::snprintf(buf, sizeof(buf),
+						              "Connected: %s (%s) | %.1f FPS | %.1f ms enc | %.0f Mbps (%.0f Periph / %.0f RAW)",
+						              name.c_str(), ip.c_str(), ema_fps_, ema_enc_ms_,
+						              last_total_mbps_, last_periph_mbps_, last_raw_mbps_);
+					}
+					else
+					{
+						std::snprintf(buf, sizeof(buf),
+						              "Waiting for headset on TCP/UDP :%u (mDNS _wivrn._tcp active)",
+						              static_cast<unsigned>(cfg_.port));
+					}
+					s->SetString(wivrn_win::kVrSettingsSection, "live_status", buf);
+				}
 			}
 
 			// Hot-reload live PyroWave / RAW Fovea / IPD / FOV settings from SteamVR VRSettings every ~0.5s
@@ -550,6 +606,9 @@ public:
 				const double raw_bytes = (cfg_.fovea_raw_size > 0) ? (double(cfg_.fovea_raw_size) * cfg_.fovea_raw_size * bpp * 2.0) : 0.0;
 				const double total_mbps = (total_bytes * 8.0 * ema_fps_) / 1e6;
 				const double raw_mbps = (raw_bytes * 8.0 * ema_fps_) / 1e6;
+				last_total_mbps_ = static_cast<float>(total_mbps);
+				last_raw_mbps_ = static_cast<float>(raw_mbps);
+				last_periph_mbps_ = static_cast<float>(std::max(0.0, total_mbps - raw_mbps));
 
 				wivrn_win::LiveStatsData st{};
 				st.connected = net_->is_connected() ? 1u : 0u;
@@ -646,11 +705,15 @@ private:
 	std::chrono::steady_clock::time_point next_vsync_{};
 	std::chrono::steady_clock::time_point last_vsync_tp_{};
 	std::chrono::steady_clock::time_point last_settings_poll_{};
+	std::chrono::steady_clock::time_point last_status_push_{};
 	std::chrono::steady_clock::time_point last_present_tp_{};
 	float submitted_quat_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
 	float ema_fps_ = 0.0f;
 	float ema_enc_ms_ = 0.0f;
 	float ema_pres_ms_ = 0.0f;
+	float last_total_mbps_ = 0.0f;
+	float last_raw_mbps_ = 0.0f;
+	float last_periph_mbps_ = 0.0f;
 	float last_client_ipd_ = 0.0f;
 	bool last_wivrn_mode_ = false;
 	wivrn_win::LiveStatsWriter stats_writer_;
@@ -760,6 +823,8 @@ public:
 		di->UpdateBooleanComponent(h_btn_sys_, st.btn_system || st.btn_menu, 0.0);
 	}
 
+	vr::VRInputComponentHandle_t haptic_handle() const { return h_haptic_; }
+
 private:
 	int hand_ = 0;
 	uint64_t universe_id_ = 30;
@@ -833,6 +898,20 @@ public:
 			ctrl_left_->RunFrame();
 		if (ctrl_right_)
 			ctrl_right_->RunFrame();
+
+		// Forward OpenVR controller haptic vibration events to connected WiVRn headset
+		vr::VREvent_t ev{};
+		while (vr::VRServerDriverHost()->PollNextEvent(&ev, sizeof(ev)))
+		{
+			if (ev.eventType == vr::VREvent_Input_HapticVibration && net_)
+			{
+				const auto & hv = ev.data.hapticVibration;
+				if (ctrl_left_ && hv.componentHandle == ctrl_left_->haptic_handle())
+					net_->send_haptic(0, hv.fDurationSeconds, hv.fFrequency, hv.fAmplitude);
+				else if (ctrl_right_ && hv.componentHandle == ctrl_right_->haptic_handle())
+					net_->send_haptic(1, hv.fDurationSeconds, hv.fFrequency, hv.fAmplitude);
+			}
+		}
 	}
 	bool ShouldBlockStandbyMode() override { return false; }
 	void EnterStandby() override {}
@@ -846,7 +925,90 @@ private:
 	std::unique_ptr<PyroWaveControllerDriver> ctrl_right_;
 };
 
+/// Auto-launch SteamVR Watchdog: while SteamVR is closed, advertises `_wivrn._tcp.local.`
+/// and listens on port 9757; the instant a headset connects, wakes SteamVR automatically.
+class PyroWaveWatchdogProvider final : public vr::IVRWatchdogProvider
+{
+public:
+	vr::EVRInitError Init(vr::IVRDriverContext * pDriverContext) override
+	{
+		VR_INIT_WATCHDOG_DRIVER_CONTEXT(pDriverContext);
+		WSADATA wsa{};
+		WSAStartup(MAKEWORD(2, 2), &wsa);
+		cfg_ = wivrn_win::load_config_file(get_config_path());
+		running_ = true;
+		mdns_.start(cfg_.port, wivrn_win::WiVRnProtocolSession::protocol_version());
+		thread_ = std::thread(&PyroWaveWatchdogProvider::watch_loop, this);
+		return vr::VRInitError_None;
+	}
+
+	void Cleanup() override
+	{
+		running_ = false;
+		mdns_.stop();
+		if (listen_sock_ != INVALID_SOCKET)
+		{
+			closesocket(listen_sock_);
+			listen_sock_ = INVALID_SOCKET;
+		}
+		if (thread_.joinable())
+			thread_.join();
+		WSACleanup();
+		VR_CLEANUP_WATCHDOG_DRIVER_CONTEXT();
+	}
+
+private:
+	void watch_loop()
+	{
+		SOCKET ls = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
+		if (ls == INVALID_SOCKET)
+			return;
+		int yes = 1;
+		setsockopt(ls, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&yes), sizeof(yes));
+		sockaddr_in addr{};
+		addr.sin_family = AF_INET;
+		addr.sin_addr.s_addr = INADDR_ANY;
+		addr.sin_port = htons(cfg_.port);
+		if (bind(ls, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) == SOCKET_ERROR ||
+		    listen(ls, 1) == SOCKET_ERROR)
+		{
+			closesocket(ls);
+			return;
+		}
+		listen_sock_ = ls;
+
+		while (running_)
+		{
+			fd_set rfds;
+			FD_ZERO(&rfds);
+			FD_SET(ls, &rfds);
+			timeval tv{0, 250000};
+			int r = select(0, &rfds, nullptr, nullptr, &tv);
+			if (r > 0 && FD_ISSET(ls, &rfds))
+			{
+				SOCKET cs = accept(ls, nullptr, nullptr);
+				if (cs != INVALID_SOCKET)
+					closesocket(cs);
+				// Release port 9757 immediately so SteamVR's vrserver can bind it
+				closesocket(ls);
+				listen_sock_ = INVALID_SOCKET;
+				mdns_.stop();
+				drv_log("Watchdog: headset connection detected -> waking SteamVR!");
+				vr::VRWatchdogHost()->WatchdogWakeUp(vr::TrackedDeviceClass_HMD);
+				return;
+			}
+		}
+	}
+
+	wivrn_win::StreamerConfig cfg_;
+	wivrn_win::MdnsAdvertiser mdns_;
+	std::atomic<bool> running_{false};
+	SOCKET listen_sock_ = INVALID_SOCKET;
+	std::thread thread_;
+};
+
 PyroWaveServerProvider g_provider;
+PyroWaveWatchdogProvider g_watchdog;
 
 } // namespace
 
@@ -854,6 +1016,8 @@ extern "C" __declspec(dllexport) void * HmdDriverFactory(const char * pInterface
 {
 	if (std::strcmp(vr::IServerTrackedDeviceProvider_Version, pInterfaceName) == 0)
 		return &g_provider;
+	if (std::strcmp(vr::IVRWatchdogProvider_Version, pInterfaceName) == 0)
+		return &g_watchdog;
 	if (pReturnCode)
 		*pReturnCode = vr::VRInitError_Init_InterfaceNotFound;
 	return nullptr;

@@ -46,6 +46,8 @@ add_library(pyrowave_hybrid_core STATIC
     src/net_transport.cpp
     src/mdns_advertiser.h
     src/mdns_advertiser.cpp
+    src/audio_capture.h
+    src/audio_capture.cpp
     src/wivrn_protocol.h
     src/wivrn_protocol.cpp
 )
@@ -67,6 +69,7 @@ target_link_libraries(pyrowave_hybrid_core PUBLIC
     dxgi
     ws2_32
     iphlpapi
+    ole32
 )
 
 # 1. Native Windows SteamVR Driver DLL
