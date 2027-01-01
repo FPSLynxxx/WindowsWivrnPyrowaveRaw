@@ -30,12 +30,15 @@ jobs:
           "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
-      - name: Configure & Build Windows SteamVR Streamer
-        shell: cmd
+      - name: Configure & Build PyroWave + Windows SteamVR Streamer
+        shell: pwsh
         run: |
-          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
-          cmake -S windows-streamer -B windows-streamer/build -G Ninja -DCMAKE_BUILD_TYPE=Release
-          cmake --build windows-streamer/build --parallel
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+          Write-Host "Using vcvars64: $vcvars"
+          cmd /c "`"$vcvars`" && cmake -S external/pyrowave-vr -B windows-streamer/build-pyrowave -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build windows-streamer/build-pyrowave --target pyrowave-shared --parallel && cmake -S windows-streamer -B windows-streamer/build -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build windows-streamer/build --parallel"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Package Windows AIO Zip
         shell: pwsh
@@ -45,14 +48,15 @@ jobs:
           Copy-Item -Recurse -Force "windows-streamer\driver\*" "$stage\driver\"
           Copy-Item -Force "windows-streamer\build\driver_wivrn_pyrowave.dll" "$stage\driver\bin\win64\"
           Copy-Item -Force "windows-streamer\build\wivrn_pyrowave_settings.exe" "$stage\driver\bin\win64\"
-          if (Test-Path "windows-streamer\build\libpyrowave-shared-1.dll") {
-            Copy-Item -Force "windows-streamer\build\libpyrowave-shared-1.dll" "$stage\driver\bin\win64\"
+          Get-ChildItem -Path "windows-streamer\build-pyrowave","windows-streamer\build" -Filter "*pyrowave-shared*.dll" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item -Force $_.FullName "$stage\driver\bin\win64\"
           }
           if (Test-Path "windows-streamer\build\pyrowave_streamer_test.exe") {
             Copy-Item -Force "windows-streamer\build\pyrowave_streamer_test.exe" "$stage\"
           }
           Copy-Item -Force "windows-streamer\pyrowave_aio.ps1" "$stage\"
           Copy-Item -Force "windows-streamer\PyroWave-AIO.bat" "$stage\"
+          Copy-Item -Force "windows-streamer\install_to_steamvr.ps1" "$stage\"
           Compress-Archive -Path "$stage\*" -DestinationPath "WiVRn-PyroWave-Windows-AIO.zip" -Force
 
       - name: Upload Windows AIO Artifact
@@ -120,16 +124,19 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build pkg-config ccache \
+            cmake ninja-build pkg-config ccache python3 \
             libvulkan-dev glslang-tools spirv-tools \
             libharfbuzz-dev libfreetype-dev libavcodec-dev libavutil-dev \
-            libswscale-dev librsvg2-bin gettext libcurl4-openssl-dev \
+            libswscale-dev librsvg2-bin librsvg2-dev gettext libcurl4-openssl-dev \
+            libssl-dev libdrm-dev libeigen3-dev libarchive-dev \
             libfontconfig-dev libpipewire-0.3-dev libwayland-dev libxrandr-dev \
-            nlohmann-json3-dev libglm-dev libcli11-dev libboost-locale-dev
+            libxkbcommon-dev libpulse-dev libasound2-dev libegl-dev libgl-dev \
+            libudev-dev libsystemd-dev libavahi-client-dev \
+            nlohmann-json3-dev libglm-dev libcli11-dev libboost-locale-dev libboost-dev
           git clone --depth 1 --branch v1.4.309 https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vk-headers
           cmake -S /tmp/vk-headers -B /tmp/vk-headers/build -DCMAKE_INSTALL_PREFIX=/usr
           sudo cmake --install /tmp/vk-headers/build
-          curl -fsSL -o /tmp/ktx.deb "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-aarch64.deb"
+          curl -fsSL -o /tmp/ktx.deb "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-arm64.deb"
           sudo dpkg -i /tmp/ktx.deb || sudo apt-get install -f -y
 
       - name: Configure & Build Steam Frame ARM64 Client (PyroWave)

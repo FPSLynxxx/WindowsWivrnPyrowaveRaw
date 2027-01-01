@@ -1,0 +1,83 @@
+#pragma once
+
+#include "net_transport.h"
+
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <mutex>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace wivrn_win
+{
+
+/// Full WiVRn protocol v2 session handler for Windows SteamVR driver.
+/// Allows stock Steam Frame (Linux ARM64), Linux Desktop, and Android WiVRn clients
+/// to connect directly to Windows SteamVR over TCP/UDP 9757 with PyroWave + RAW Fovea,
+/// live eye-tracked gaze, and full 6DOF OpenVR Left/Right controllers.
+class WiVRnProtocolSession
+{
+public:
+	WiVRnProtocolSession() = default;
+	~WiVRnProtocolSession();
+
+	WiVRnProtocolSession(const WiVRnProtocolSession &) = delete;
+	WiVRnProtocolSession & operator=(const WiVRnProtocolSession &) = delete;
+
+	/// Returns the exact compile-time WiVRn protocol_version hash from common/protocol_version.h.
+	static uint64_t protocol_version();
+
+	/// Peeks the first bytes of an accepted TCP socket to check if the peer is a stock WiVRn client.
+	static bool peek_is_wivrn_client(uintptr_t tcp_sock);
+
+	/// Runs the full WiVRn handshake (encryption_disabled on LAN) on `tcp_sock` and `udp_sock`.
+	/// On success, populates `out_info` and prepares the session to send PYRX video shards
+	/// and receive tracking/input packets.
+	bool handshake(
+	        uintptr_t tcp_sock,
+	        uintptr_t udp_sock,
+	        uint16_t stream_port,
+	        bool tcp_only,
+	        uint32_t eye_width,
+	        uint32_t eye_height,
+	        float refresh_hz,
+	        WiVRnClientInfo & out_info);
+
+	/// Blocking receive loop (call from NetTransport accept thread) until client disconnects.
+	void run_receive_loop(
+	        std::atomic<bool> & running,
+	        std::function<void(const HeadsetPose &)> on_pose,
+	        std::function<void(int, const ControllerState &)> on_controller);
+
+	/// Sends one encoded PYRX eye frame sharded as `wivrn::to_headset::video_stream_data_shard`.
+	bool send_video_frame(
+	        uint8_t stream_idx,
+	        uint64_t frame_idx,
+	        std::span<const uint8_t> pyrx_bytes,
+	        const HeadsetPose & pose);
+
+	bool is_active() const { return active_.load(); }
+	void close();
+
+private:
+	bool send_tcp_packet(const std::vector<uint8_t> & serialized);
+	bool send_udp_packet(const std::vector<uint8_t> & serialized);
+	bool recv_tcp_packet(std::vector<uint8_t> & out_payload, int timeout_ms);
+
+	std::atomic<bool> active_{false};
+	std::mutex send_mtx_;
+	uintptr_t tcp_sock_ = ~uintptr_t(0);
+	uintptr_t udp_sock_ = ~uintptr_t(0);
+	bool has_udp_peer_ = false;
+	uint32_t peer_ipv4_ = 0;
+	uint16_t peer_udp_port_ = 0;
+	std::atomic<int64_t> clock_offset_ns_{0};
+	uint32_t eye_width_ = 2160;
+	uint32_t eye_height_ = 2160;
+	ControllerState ctrl_[2]{};
+};
+
+} // namespace wivrn_win

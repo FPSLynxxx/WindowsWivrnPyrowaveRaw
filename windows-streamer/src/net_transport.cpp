@@ -1,11 +1,16 @@
 #include "net_transport.h"
 
+#include "mdns_advertiser.h"
+#include "wivrn_protocol.h"
+
 #include <winsock2.h>
 #include <ws2tcpip.h>
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 
 namespace wivrn_win
 {
@@ -14,6 +19,17 @@ namespace
 {
 constexpr uint32_t SHARD_MAGIC = 0x5756524Eu; // "WVRN"
 constexpr size_t MAX_SHARD_PAYLOAD = 1360;
+
+void net_log(const std::string & msg)
+{
+	char appdata[MAX_PATH]{};
+	std::string dir = ".";
+	if (GetEnvironmentVariableA("APPDATA", appdata, MAX_PATH) > 0)
+		dir = std::string(appdata) + "\\WiVRnPyroWave";
+	std::ofstream f(dir + "\\driver.log", std::ios::app);
+	if (f.is_open())
+		f << "[Net] " << msg << "\n";
+}
 } // namespace
 
 NetTransport::NetTransport()
@@ -21,12 +37,23 @@ NetTransport::NetTransport()
 	WSADATA wsa{};
 	WSAStartup(MAKEWORD(2, 2), &wsa);
 	shard_buf_.resize(sizeof(ShardHeader) + MAX_SHARD_PAYLOAD);
+	mdns_ = std::make_unique<MdnsAdvertiser>();
+	wivrn_ = std::make_unique<WiVRnProtocolSession>();
 }
 
 NetTransport::~NetTransport()
 {
 	stop();
+	wivrn_.reset();
+	mdns_.reset();
 	WSACleanup();
+}
+
+void NetTransport::set_stream_dims(uint32_t eye_width, uint32_t eye_height, float refresh_hz)
+{
+	eye_width_ = eye_width;
+	eye_height_ = eye_height;
+	refresh_hz_ = refresh_hz;
 }
 
 bool NetTransport::start(uint16_t port, bool tcp_only)
@@ -60,13 +87,32 @@ bool NetTransport::start(uint16_t port, bool tcp_only)
 	SOCKET us = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 	if (us != INVALID_SOCKET)
 	{
-		int sndbuf = 4 * 1024 * 1024;
-		setsockopt(us, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&sndbuf), sizeof(sndbuf));
+		setsockopt(us, SOL_SOCKET, SO_REUSEADDR, reinterpret_cast<const char *>(&yes), sizeof(yes));
+		int buf_sz = 4 * 1024 * 1024;
+		setsockopt(us, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&buf_sz), sizeof(buf_sz));
+		setsockopt(us, SOL_SOCKET, SO_RCVBUF, reinterpret_cast<const char *>(&buf_sz), sizeof(buf_sz));
+		// Bind UDP socket to the same port so stock WiVRn clients can send handshake + tracking to UDP:9757
+		sockaddr_in uaddr{};
+		uaddr.sin_family = AF_INET;
+		uaddr.sin_addr.s_addr = INADDR_ANY;
+		uaddr.sin_port = htons(port_);
+		if (bind(us, reinterpret_cast<sockaddr *>(&uaddr), sizeof(uaddr)) == SOCKET_ERROR)
+		{
+			net_log("Warning: UDP bind on port " + std::to_string(port_) + " failed (err=" + std::to_string(WSAGetLastError()) + ")");
+		}
 	}
 
 	listen_sock_ = static_cast<uintptr_t>(ls);
 	udp_sock_ = static_cast<uintptr_t>(us);
 	running_ = true;
+
+	const uint64_t proto_ver = WiVRnProtocolSession::protocol_version();
+	char hexbuf[32]{};
+	std::snprintf(hexbuf, sizeof(hexbuf), "%016llx", static_cast<unsigned long long>(proto_ver));
+	const bool mdns_ok = mdns_ && mdns_->start(port_, proto_ver);
+	net_log("Listening TCP+UDP :" + std::to_string(port_) + " | WiVRn protocol=" + hexbuf +
+	        " | mDNS _wivrn._tcp=" + (mdns_ok ? "OK" : "FAILED"));
+
 	worker_ = std::thread(&NetTransport::accept_loop, this);
 	return true;
 }
@@ -75,6 +121,11 @@ void NetTransport::stop()
 {
 	running_ = false;
 	connected_ = false;
+	is_wivrn_client_ = false;
+	if (mdns_)
+		mdns_->stop();
+	if (wivrn_)
+		wivrn_->close();
 	auto close_s = [](uintptr_t & s) {
 		if (s != ~uintptr_t(0))
 		{
@@ -93,6 +144,18 @@ HeadsetPose NetTransport::latest_pose() const
 {
 	std::lock_guard<std::mutex> lock(pose_mtx_);
 	return pose_;
+}
+
+ControllerState NetTransport::latest_controller(int hand) const
+{
+	std::lock_guard<std::mutex> lock(pose_mtx_);
+	return (hand == 0 || hand == 1) ? controllers_[hand] : ControllerState{};
+}
+
+WiVRnClientInfo NetTransport::wivrn_info() const
+{
+	std::lock_guard<std::mutex> lock(pose_mtx_);
+	return wivrn_info_;
 }
 
 void NetTransport::accept_loop()
@@ -122,20 +185,80 @@ void NetTransport::accept_loop()
 			peer_ipv4_ = peer.sin_addr.s_addr;
 			peer_udp_port_ = port_;
 		}
-		connected_ = true;
 
-		// Read incoming HeadsetPose packets (sizeof(HeadsetPose) bytes) until disconnect
-		HeadsetPose incoming{};
-		while (running_)
+		// Auto-detect stock WiVRn client (Steam Frame / Linux / Android) vs Apple Vision Pro client
+		if (wivrn_ && WiVRnProtocolSession::peek_is_wivrn_client(static_cast<uintptr_t>(cs)))
 		{
-			int got = recv(cs, reinterpret_cast<char *>(&incoming), sizeof(incoming), MSG_WAITALL);
-			if (got != static_cast<int>(sizeof(incoming)))
-				break;
-			std::lock_guard<std::mutex> lock(pose_mtx_);
-			pose_ = incoming;
+			net_log("Client connected: stock WiVRn protocol detected, starting handshake...");
+			WiVRnClientInfo info{};
+			if (wivrn_->handshake(
+			            static_cast<uintptr_t>(cs),
+			            udp_sock_,
+			            port_,
+			            tcp_only_,
+			            eye_width_,
+			            eye_height_,
+			            refresh_hz_,
+			            info))
+			{
+				{
+					std::lock_guard<std::mutex> lock(pose_mtx_);
+					wivrn_info_ = info;
+				}
+				is_wivrn_client_ = true;
+				connected_ = true;
+				net_log("WiVRn handshake OK: system='" + info.system_name + "' eye=" +
+				        std::to_string(info.eye_width) + "x" + std::to_string(info.eye_height) +
+				        " gaze=" + (info.eye_gaze_supported ? "1" : "0"));
+
+				wivrn_->run_receive_loop(
+				        running_,
+				        [this](const HeadsetPose & p) {
+					        std::lock_guard<std::mutex> lock(pose_mtx_);
+					        pose_ = p;
+				        },
+				        [this](int hand, const ControllerState & c) {
+					        if (hand == 0 || hand == 1)
+					        {
+						        std::lock_guard<std::mutex> lock(pose_mtx_);
+						        controllers_[hand] = c;
+					        }
+				        });
+				net_log("WiVRn client disconnected");
+			}
+			else
+			{
+				net_log("WiVRn handshake FAILED");
+			}
+			connected_ = false;
+			is_wivrn_client_ = false;
+			wivrn_->close();
+			{
+				std::lock_guard<std::mutex> lock(pose_mtx_);
+				controllers_[0].connected = false;
+				controllers_[1].connected = false;
+			}
+		}
+		else
+		{
+			net_log("Client connected: Apple Vision Pro direct mode");
+			is_wivrn_client_ = false;
+			connected_ = true;
+
+			// Read incoming HeadsetPose packets (sizeof(HeadsetPose) bytes) until disconnect
+			HeadsetPose incoming{};
+			while (running_)
+			{
+				int got = recv(cs, reinterpret_cast<char *>(&incoming), sizeof(incoming), MSG_WAITALL);
+				if (got != static_cast<int>(sizeof(incoming)))
+					break;
+				std::lock_guard<std::mutex> lock(pose_mtx_);
+				pose_ = incoming;
+			}
+			connected_ = false;
+			net_log("Apple Vision Pro client disconnected");
 		}
 
-		connected_ = false;
 		{
 			std::lock_guard<std::mutex> lock(send_mtx_);
 			if (client_tcp_ == static_cast<uintptr_t>(cs))
@@ -151,6 +274,9 @@ bool NetTransport::send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<
 {
 	if (!connected_.load() || frame_bytes.empty())
 		return false;
+
+	if (is_wivrn_client_.load() && wivrn_)
+		return wivrn_->send_video_frame(stream_idx, frame_idx, frame_bytes, latest_pose());
 
 	std::lock_guard<std::mutex> lock(send_mtx_);
 	const size_t total = frame_bytes.size();

@@ -259,6 +259,22 @@ public:
 			if (proximity_handle_ != vr::k_ulInvalidInputComponentHandle)
 				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
 
+			// Auto-switch encoder fovea format when a stock WiVRn client connects/disconnects:
+			// Stock Steam Frame pyrowave_decoder.cpp decodes NV12 PYRX v3 without custom RGB444/warp flags.
+			const bool wivrn_mode = (net_ && net_->is_wivrn_client());
+			if (wivrn_mode != last_wivrn_mode_)
+			{
+				last_wivrn_mode_ = wivrn_mode;
+				const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
+				const bool eff_rgb444 = wivrn_mode ? false : cfg_.fovea_rgb444;
+				const bool eff_warp = wivrn_mode ? false : cfg_.fovea_warp;
+				if (enc_left_)
+					enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
+				if (enc_right_)
+					enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
+				drv_log(std::string("ClientMode: ") + (wivrn_mode ? "WiVRn (NV12 PYRX)" : "VisionPro (configured RGB444/warp)"));
+			}
+
 			// Hot-reload live PyroWave / RAW Fovea / IPD / FOV settings from SteamVR VRSettings every ~0.5s
 			const auto now = std::chrono::steady_clock::now();
 			if (now - last_settings_poll_ >= std::chrono::milliseconds(500))
@@ -283,13 +299,15 @@ public:
 					cfg_.cpd_nyquist = next.cpd_nyquist;
 					cfg_.chroma_cpd_scale = next.chroma_cpd_scale;
 					const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
+					const bool eff_rgb444 = last_wivrn_mode_ ? false : cfg_.fovea_rgb444;
+					const bool eff_warp = last_wivrn_mode_ ? false : cfg_.fovea_warp;
 					if (enc_left_)
-						enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444, cfg_.fovea_warp);
+						enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
 					if (enc_right_)
-						enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444, cfg_.fovea_warp);
+						enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
 					drv_log("HotReload: bitrate=" + std::to_string(cfg_.bitrate_mbps) + "Mbps fovea=" +
-					        std::to_string(cfg_.fovea_raw_size) + "px rgb444=" + (cfg_.fovea_rgb444 ? "1" : "0") +
-					        " warp=" + (cfg_.fovea_warp ? "1" : "0") + " feather=" + std::to_string(cfg_.fovea_feather));
+					        std::to_string(cfg_.fovea_raw_size) + "px rgb444=" + (eff_rgb444 ? "1" : "0") +
+					        " warp=" + (eff_warp ? "1" : "0") + " feather=" + std::to_string(cfg_.fovea_feather));
 				}
 				if (std::abs(next.ipd_mm - cfg_.ipd_mm) > 1e-3f)
 				{
@@ -527,7 +545,8 @@ public:
 				ema_pres_ms_ = (ema_pres_ms_ < 0.01f) ? pres_ms : (ema_pres_ms_ * 0.85f + pres_ms * 0.15f);
 
 				const double total_bytes = double(wire_left_.size() + wire_right_.size());
-				const double bpp = cfg_.fovea_rgb444 ? 3.0 : 1.5;
+				const bool eff_rgb444 = last_wivrn_mode_ ? false : cfg_.fovea_rgb444;
+				const double bpp = eff_rgb444 ? 3.0 : 1.5;
 				const double raw_bytes = (cfg_.fovea_raw_size > 0) ? (double(cfg_.fovea_raw_size) * cfg_.fovea_raw_size * bpp * 2.0) : 0.0;
 				const double total_mbps = (total_bytes * 8.0 * ema_fps_) / 1e6;
 				const double raw_mbps = (raw_bytes * 8.0 * ema_fps_) / 1e6;
@@ -633,7 +652,131 @@ private:
 	float ema_enc_ms_ = 0.0f;
 	float ema_pres_ms_ = 0.0f;
 	float last_client_ipd_ = 0.0f;
+	bool last_wivrn_mode_ = false;
 	wivrn_win::LiveStatsWriter stats_writer_;
+};
+
+class PyroWaveControllerDriver final : public vr::ITrackedDeviceServerDriver
+{
+public:
+	PyroWaveControllerDriver(int hand, uint64_t universe_id, wivrn_win::NetTransport * net) :
+	        hand_(hand), universe_id_(universe_id), net_(net)
+	{
+	}
+
+	vr::EVRInitError Activate(uint32_t unObjectId) override
+	{
+		object_id_ = unObjectId;
+		auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
+
+		const bool is_left = (hand_ == 0);
+		vr::VRProperties()->SetStringProperty(props, vr::Prop_ModelNumber_String, is_left ? "WiVRn Touch Left" : "WiVRn Touch Right");
+		vr::VRProperties()->SetStringProperty(props, vr::Prop_ManufacturerName_String, "Oculus");
+		vr::VRProperties()->SetStringProperty(props, vr::Prop_RenderModelName_String, is_left ? "oculus_quest2_controller_left" : "oculus_quest2_controller_right");
+		vr::VRProperties()->SetStringProperty(props, vr::Prop_InputProfilePath_String, "{oculus}/input/touch_profile.json");
+		vr::VRProperties()->SetStringProperty(props, vr::Prop_ControllerType_String, "oculus_touch");
+		vr::VRProperties()->SetInt32Property(props, vr::Prop_ControllerRoleHint_Int32,
+		                                     is_left ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand);
+		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, universe_id_);
+
+		auto * di = vr::VRDriverInput();
+		di->CreateScalarComponent(props, "/input/trigger/value", &h_trigger_val_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedOneSided);
+		di->CreateBooleanComponent(props, "/input/trigger/click", &h_trigger_click_);
+		di->CreateScalarComponent(props, "/input/grip/value", &h_grip_val_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedOneSided);
+		di->CreateBooleanComponent(props, "/input/grip/click", &h_grip_click_);
+		di->CreateScalarComponent(props, "/input/joystick/x", &h_joy_x_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedTwoSided);
+		di->CreateScalarComponent(props, "/input/joystick/y", &h_joy_y_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedTwoSided);
+		di->CreateBooleanComponent(props, "/input/joystick/click", &h_joy_click_);
+		di->CreateBooleanComponent(props, "/input/joystick/touch", &h_joy_touch_);
+		di->CreateBooleanComponent(props, is_left ? "/input/x/click" : "/input/a/click", &h_btn_a_);
+		di->CreateBooleanComponent(props, is_left ? "/input/y/click" : "/input/b/click", &h_btn_b_);
+		di->CreateBooleanComponent(props, "/input/system/click", &h_btn_sys_);
+		di->CreateHapticComponent(props, "/output/haptic", &h_haptic_);
+
+		drv_log(std::string("Activate: Controller ") + (is_left ? "LEFT" : "RIGHT") + " activated");
+		return vr::VRInitError_None;
+	}
+
+	void Deactivate() override
+	{
+		object_id_ = vr::k_unTrackedDeviceIndexInvalid;
+	}
+
+	void EnterStandby() override {}
+	void * GetComponent(const char *) override { return nullptr; }
+
+	void DebugRequest(const char *, char * pchResponseBuffer, uint32_t unResponseBufferSize) override
+	{
+		if (unResponseBufferSize > 0)
+			pchResponseBuffer[0] = '\0';
+	}
+
+	vr::DriverPose_t GetPose() override
+	{
+		vr::DriverPose_t pose{};
+		const auto st = net_ ? net_->latest_controller(hand_) : wivrn_win::ControllerState{};
+		pose.deviceIsConnected = st.connected;
+		pose.poseIsValid = st.connected;
+		pose.result = st.connected ? vr::TrackingResult_Running_OK : vr::TrackingResult_Uninitialized;
+		pose.qWorldFromDriverRotation = {1.0, 0.0, 0.0, 0.0};
+		pose.qDriverFromHeadRotation = {1.0, 0.0, 0.0, 0.0};
+		pose.vecPosition[0] = st.grip_pos[0];
+		pose.vecPosition[1] = st.grip_pos[1];
+		pose.vecPosition[2] = st.grip_pos[2];
+		double qw = st.grip_quat[0], qx = st.grip_quat[1], qy = st.grip_quat[2], qz = st.grip_quat[3];
+		double qlen = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+		if (qlen > 1e-4)
+		{
+			qw /= qlen; qx /= qlen; qy /= qlen; qz /= qlen;
+		}
+		else
+		{
+			qw = 1.0; qx = qy = qz = 0.0;
+		}
+		pose.qRotation = {qw, qx, qy, qz};
+		return pose;
+	}
+
+	void RunFrame()
+	{
+		if (object_id_ == vr::k_unTrackedDeviceIndexInvalid)
+			return;
+		const auto st = net_ ? net_->latest_controller(hand_) : wivrn_win::ControllerState{};
+		vr::VRServerDriverHost()->TrackedDevicePoseUpdated(object_id_, GetPose(), sizeof(vr::DriverPose_t));
+		if (!st.connected)
+			return;
+
+		auto * di = vr::VRDriverInput();
+		di->UpdateScalarComponent(h_trigger_val_, st.trigger, 0.0);
+		di->UpdateBooleanComponent(h_trigger_click_, st.trigger_click || st.trigger > 0.8f, 0.0);
+		di->UpdateScalarComponent(h_grip_val_, st.squeeze, 0.0);
+		di->UpdateBooleanComponent(h_grip_click_, st.squeeze_click || st.squeeze > 0.8f, 0.0);
+		di->UpdateScalarComponent(h_joy_x_, st.thumbstick_x, 0.0);
+		di->UpdateScalarComponent(h_joy_y_, st.thumbstick_y, 0.0);
+		di->UpdateBooleanComponent(h_joy_click_, st.thumbstick_click, 0.0);
+		di->UpdateBooleanComponent(h_joy_touch_, st.thumbstick_touch, 0.0);
+		di->UpdateBooleanComponent(h_btn_a_, st.btn_a, 0.0);
+		di->UpdateBooleanComponent(h_btn_b_, st.btn_b, 0.0);
+		di->UpdateBooleanComponent(h_btn_sys_, st.btn_system || st.btn_menu, 0.0);
+	}
+
+private:
+	int hand_ = 0;
+	uint64_t universe_id_ = 30;
+	wivrn_win::NetTransport * net_ = nullptr;
+	vr::TrackedDeviceIndex_t object_id_ = vr::k_unTrackedDeviceIndexInvalid;
+	vr::VRInputComponentHandle_t h_trigger_val_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_trigger_click_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_grip_val_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_grip_click_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_joy_x_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_joy_y_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_joy_click_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_joy_touch_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_btn_a_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_btn_b_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_btn_sys_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_haptic_ = vr::k_ulInvalidInputComponentHandle;
 };
 
 class PyroWaveServerProvider final : public vr::IServerTrackedDeviceProvider
@@ -644,6 +787,7 @@ public:
 		VR_INIT_SERVER_DRIVER_CONTEXT(pDriverContext);
 		cfg_ = load_steamvr_settings(wivrn_win::load_config_file(get_config_path()));
 		net_ = std::make_unique<wivrn_win::NetTransport>();
+		net_->set_stream_dims(cfg_.eye_width, cfg_.eye_height, cfg_.refresh_hz);
 		net_->start(cfg_.port, cfg_.tcp_only);
 
 		hmd_ = std::make_unique<PyroWaveHmdDriver>(cfg_, net_.get());
@@ -651,11 +795,26 @@ public:
 		        "WIVRN_PYROWAVE_STEAMFRAME_0",
 		        vr::TrackedDeviceClass_HMD,
 		        hmd_.get());
+
+		ctrl_left_ = std::make_unique<PyroWaveControllerDriver>(0, cfg_.universe_id, net_.get());
+		vr::VRServerDriverHost()->TrackedDeviceAdded(
+		        "WIVRN_PYROWAVE_CTRL_L",
+		        vr::TrackedDeviceClass_Controller,
+		        ctrl_left_.get());
+
+		ctrl_right_ = std::make_unique<PyroWaveControllerDriver>(1, cfg_.universe_id, net_.get());
+		vr::VRServerDriverHost()->TrackedDeviceAdded(
+		        "WIVRN_PYROWAVE_CTRL_R",
+		        vr::TrackedDeviceClass_Controller,
+		        ctrl_right_.get());
+
 		return vr::VRInitError_None;
 	}
 
 	void Cleanup() override
 	{
+		ctrl_right_.reset();
+		ctrl_left_.reset();
 		hmd_.reset();
 		if (net_)
 		{
@@ -670,6 +829,10 @@ public:
 	{
 		if (hmd_)
 			hmd_->RunFrame();
+		if (ctrl_left_)
+			ctrl_left_->RunFrame();
+		if (ctrl_right_)
+			ctrl_right_->RunFrame();
 	}
 	bool ShouldBlockStandbyMode() override { return false; }
 	void EnterStandby() override {}
@@ -679,6 +842,8 @@ private:
 	wivrn_win::StreamerConfig cfg_;
 	std::unique_ptr<wivrn_win::NetTransport> net_;
 	std::unique_ptr<PyroWaveHmdDriver> hmd_;
+	std::unique_ptr<PyroWaveControllerDriver> ctrl_left_;
+	std::unique_ptr<PyroWaveControllerDriver> ctrl_right_;
 };
 
 PyroWaveServerProvider g_provider;

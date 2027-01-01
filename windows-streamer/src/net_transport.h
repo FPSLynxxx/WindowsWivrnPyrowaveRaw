@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string>
@@ -10,6 +11,44 @@
 
 namespace wivrn_win
 {
+
+class MdnsAdvertiser;
+class WiVRnProtocolSession;
+
+struct ControllerState
+{
+	bool connected = false;
+	float grip_pos[3] = {0.0f, 1.0f, -0.3f};
+	float grip_quat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // w, x, y, z
+	float aim_pos[3] = {0.0f, 1.0f, -0.3f};
+	float aim_quat[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+	float trigger = 0.0f;
+	float squeeze = 0.0f;
+	float thumbstick_x = 0.0f;
+	float thumbstick_y = 0.0f;
+	bool thumbstick_click = false;
+	bool thumbstick_touch = false;
+	bool trigger_click = false;
+	bool squeeze_click = false;
+	bool btn_a = false; // A (right) / X (left)
+	bool btn_b = false; // B (right) / Y (left)
+	bool btn_menu = false;
+	bool btn_system = false;
+};
+
+struct WiVRnClientInfo
+{
+	uint32_t eye_width = 0;
+	uint32_t eye_height = 0;
+	float refresh_hz = 90.0f;
+	uint16_t fovea_raw_size = 256;
+	uint16_t fovea_feather = 16;
+	float cpd_nyquist = 22.0f;
+	float chroma_cpd_scale = 1.25f;
+	bool fovea_debug_box = false;
+	bool eye_gaze_supported = false;
+	std::string system_name;
+};
 
 #pragma pack(push, 1)
 struct HeadsetPose
@@ -45,13 +84,18 @@ public:
 	NetTransport();
 	~NetTransport();
 
+	void set_stream_dims(uint32_t eye_width, uint32_t eye_height, float refresh_hz);
 	bool start(uint16_t port, bool tcp_only);
 	void stop();
 
 	bool is_connected() const { return connected_.load(); }
+	bool is_wivrn_client() const { return is_wivrn_client_.load(); }
 	HeadsetPose latest_pose() const;
+	ControllerState latest_controller(int hand) const;
+	WiVRnClientInfo wivrn_info() const;
 
-	/// Fragments and transmits a PYRW hybrid frame over UDP (or TCP if tcp_only).
+	/// Fragments and transmits a PYRW/PYRX hybrid frame over UDP (or TCP if tcp_only),
+	/// using either stock WiVRn protocol v2 shards or Apple Vision Pro WVRN shards.
 	bool send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<const uint8_t> frame_bytes);
 
 private:
@@ -59,8 +103,12 @@ private:
 
 	uint16_t port_ = 9757;
 	bool tcp_only_ = false;
+	uint32_t eye_width_ = 2160;
+	uint32_t eye_height_ = 2160;
+	float refresh_hz_ = 90.0f;
 	std::atomic<bool> running_{false};
 	std::atomic<bool> connected_{false};
+	std::atomic<bool> is_wivrn_client_{false};
 
 	uintptr_t listen_sock_ = ~uintptr_t(0);
 	uintptr_t client_tcp_ = ~uintptr_t(0);
@@ -70,8 +118,12 @@ private:
 
 	mutable std::mutex pose_mtx_;
 	HeadsetPose pose_;
+	ControllerState controllers_[2]{};
+	WiVRnClientInfo wivrn_info_{};
 	std::mutex send_mtx_;
 	std::vector<uint8_t> shard_buf_;
+	std::unique_ptr<MdnsAdvertiser> mdns_;
+	std::unique_ptr<WiVRnProtocolSession> wivrn_;
 	std::thread worker_;
 };
 
