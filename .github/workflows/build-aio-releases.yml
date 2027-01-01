@@ -56,7 +56,11 @@ jobs:
           }
           Copy-Item -Force "windows-streamer\pyrowave_aio.ps1" "$stage\"
           Copy-Item -Force "windows-streamer\PyroWave-AIO.bat" "$stage\"
+          Copy-Item -Force "windows-streamer\Deploy-To-SteamFrame.bat" "$stage\"
+          Copy-Item -Force "windows-streamer\deploy_to_steamframe.ps1" "$stage\"
           Copy-Item -Force "windows-streamer\install_to_steamvr.ps1" "$stage\"
+          Copy-Item -Force "LICENSE" "$stage\LICENSE"
+          Copy-Item -Force "external\pyrowave-vr\LICENSE" "$stage\PYROWAVE-LICENSE"
           Compress-Archive -Path "$stage\*" -DestinationPath "WiVRn-PyroWave-Windows-AIO.zip" -Force
 
       - name: Upload Windows AIO Artifact

@@ -59,8 +59,27 @@ powershell -ExecutionPolicy Bypass -File .\windows-streamer\install_to_steamvr.p
 
 ## 2. Steam Frame / Linux Headset Client
 
-### On-Device One-Command Build & Install (`WiVRn-PyroWave-SteamFrame-Source.tar.gz`)
+### Enabling SSH on Steam Frame & 1-Click Deploy from Windows 11
+1. On the **Steam Frame** (Desktop Mode → Konsole), enable SSH once:
+   ```bash
+   passwd                              # Set a password (required for SSH on SteamOS)
+   sudo systemctl enable --now sshd    # Start & enable SSH server
+   whoami && hostname -I               # Note your username (e.g. deck) and LAN IP
+   ```
+2. On **Windows 11**, double-click **`Deploy-To-SteamFrame.bat`** (included in `WiVRn-PyroWave-Windows-AIO.zip` and `windows-streamer/`) and pick:
+   - **`1`** — Automatically uploads `WiVRn-PyroWave-SteamFrame-Source.tar.gz` via `scp` and runs `./build-on-frame.sh` over SSH.
+   - **`2`** — Opens an interactive SSH shell to your Steam Frame.
+   - **`3`** — Installs an Ed25519 SSH key for passwordless logins.
+   - **`4`** — Checks WiVRn PyroWave install status on the Frame.
+
+### Manual SSH / On-Device One-Command Build (`WiVRn-PyroWave-SteamFrame-Source.tar.gz`)
+```powershell
+# From Windows 11 PowerShell:
+scp WiVRn-PyroWave-SteamFrame-Source.tar.gz deck@<frame-ip>:~/
+ssh deck@<frame-ip>
+```
 ```bash
+# On the Steam Frame:
 tar -xzf WiVRn-PyroWave-SteamFrame-Source.tar.gz
 cd WiVRn-PyroWave-SteamFrame
 ./build-on-frame.sh
