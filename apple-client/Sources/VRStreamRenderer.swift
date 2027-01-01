@@ -35,6 +35,9 @@ final class VRStreamRenderer {
 
     private var decoders: [PyroWaveAVPDecoder?] = [nil, nil]
     private var lastFrameIds: [UInt64] = [0, 0]
+    private var renderTick: UInt64 = 0
+    private var decodeOkCount: UInt64 = 0
+    private var decodeFailCount: UInt64 = 0
 
     private let arSession = ARKitSession()
     private let worldTracking = WorldTrackingProvider()
@@ -74,10 +77,12 @@ final class VRStreamRenderer {
                     width: eyeWidth,
                     height: eyeHeight
                 )
+                AVPLogger.shared.log("PyroWaveAVPDecoder eye \(eye) init OK (\(eyeWidth)x\(eyeHeight))")
             } catch {
-                print("[PyroWaveAVP] Eye \(eye) decoder init error: \(error.localizedDescription)")
+                AVPLogger.shared.log("PyroWaveAVPDecoder eye \(eye) init ERROR: \(error.localizedDescription)")
             }
         }
+        AVPLogger.shared.log("VRStreamRenderer init OK layout=\(layerRenderer.configuration.layout) fmt=\(layerRenderer.configuration.colorFormat.rawValue)")
     }
 
     func startRenderLoop() {
@@ -85,9 +90,12 @@ final class VRStreamRenderer {
             if WorldTrackingProvider.isSupported {
                 do {
                     try await arSession.run([worldTracking])
+                    AVPLogger.shared.log("ARKit WorldTracking started state=\(worldTracking.state)")
                 } catch {
-                    print("[PyroWaveAVP] ARKit WorldTracking failed: \(error.localizedDescription)")
+                    AVPLogger.shared.log("ARKit WorldTracking ERROR: \(error.localizedDescription)")
                 }
+            } else {
+                AVPLogger.shared.log("ARKit WorldTracking NOT supported")
             }
             let renderThread = Thread {
                 self.renderLoop()
@@ -165,14 +173,34 @@ final class VRStreamRenderer {
             client.sendPose(pose)
         }
 
-        // 2. Decode any newly received PYRW hybrid eye frames directly on the Metal GPU
+        // 2. Decode any newly received PYRW hybrid eye frames on a dedicated Metal command buffer
         for eye in 0..<2 {
             if let dec = decoders[eye],
                let (frameData, fid) = client.takeLatestFrame(eyeIndex: eye, after: lastFrameIds[eye]) {
-                if dec.decodeFrameData(frameData, commandBuffer: cmdBuf) {
-                    lastFrameIds[eye] = fid
+                if let decBuf = commandQueue.makeCommandBuffer() {
+                    let ok = dec.decodeFrameData(frameData, commandBuffer: decBuf)
+                    decBuf.addCompletedHandler { cb in
+                        if let err = cb.error {
+                            AVPLogger.shared.log("Decode cmdBuf GPU ERROR eye=\(eye): \(err.localizedDescription)")
+                        }
+                    }
+                    decBuf.commit()
+                    if ok {
+                        lastFrameIds[eye] = fid
+                        decodeOkCount += 1
+                    } else {
+                        decodeFailCount += 1
+                    }
                 }
             }
+        }
+
+        renderTick += 1
+        if renderTick == 1 || renderTick == 30 || renderTick % 180 == 0 {
+            let hasAnchor = (drawable.deviceAnchor != nil)
+            let v0 = drawable.views.first?.textureMap.viewport
+            let vpStr = v0.map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"
+            AVPLogger.shared.log("renderTick=\(renderTick) views=\(drawable.views.count) vp=\(vpStr) anchor=\(hasAnchor) decOk=\(decodeOkCount) decFail=\(decodeFailCount)")
         }
 
         // 3. Composite peripheral wavelet + bit-exact RAW fovea into each Vision Pro eye slice
@@ -221,6 +249,11 @@ final class VRStreamRenderer {
             enc.endEncoding()
         }
 
+        cmdBuf.addCompletedHandler { cb in
+            if let err = cb.error {
+                AVPLogger.shared.log("Present cmdBuf GPU ERROR: \(err.localizedDescription)")
+            }
+        }
         drawable.encodePresent(commandBuffer: cmdBuf)
         cmdBuf.commit()
         frame.endSubmission()

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct ContentView: View {
     @ObservedObject var client: StreamClient
+    @ObservedObject private var logger = AVPLogger.shared
     @Binding var isImmersiveOpen: Bool
 
     @AppStorage("pcHost") private var pcHost: String = "192.168.1.100"
@@ -13,10 +14,25 @@ struct ContentView: View {
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
     var body: some View {
-        VStack(spacing: 22) {
+        VStack(spacing: 18) {
             headerSection
             configCard
             actionSection
+            if !logger.lines.isEmpty {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(Array(logger.lines.enumerated()), id: \.offset) { _, line in
+                            Text(line)
+                                .font(.caption2.monospaced())
+                                .foregroundStyle(Color.secondary)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                    }
+                    .padding(10)
+                }
+                .frame(height: 120)
+                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
         }
         .padding(32)
         .frame(width: 560)

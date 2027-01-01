@@ -88,6 +88,8 @@ final class StreamClient: ObservableObject {
 
     func start(host: String, port: UInt16, tcpOnly: Bool) {
         stop()
+        AVPLogger.shared.configure(host: host, port: 9758)
+        AVPLogger.shared.log("StreamClient.start host=\(host) port=\(port) tcpOnly=\(tcpOnly)")
         lock.withLock { $0.running = true }
 
         DispatchQueue.main.async {
@@ -252,6 +254,7 @@ final class StreamClient: ObservableObject {
         }
 
         lock.withLock { $0.tcpFd = tcpFd }
+        AVPLogger.shared.log("TCP connected to \(host):\(port)")
         DispatchQueue.main.async {
             self.isConnected = true
             self.statusText = "Connected to \(host):\(port) (\(tcpOnly ? "TCP" : "UDP"))"
@@ -260,11 +263,18 @@ final class StreamClient: ObservableObject {
         let reassemblers = [EyeReassembler(), EyeReassembler()]
         var pktBuf = [UInt8](repeating: 0, count: 4096)
 
+        var loggedFirstShard = false
         func handleShard(_ data: UnsafeBufferPointer<UInt8>) {
             guard data.count >= kShardHeaderSize else { return }
             let base = data.baseAddress!
             let magic = base.withMemoryRebound(to: UInt32.self, capacity: 1) { $0.pointee }
-            guard magic == kShardMagic else { return }
+            guard magic == kShardMagic else {
+                if !loggedFirstShard {
+                    loggedFirstShard = true
+                    AVPLogger.shared.log("BAD shard magic=0x\(String(magic, radix: 16)) len=\(data.count)")
+                }
+                return
+            }
 
             let streamIdx = Int(base[4])
             guard streamIdx == 0 || streamIdx == 1 else { return }
@@ -277,6 +287,11 @@ final class StreamClient: ObservableObject {
             var frameIdx: UInt64 = 0
             memcpy(&frameIdx, base.advanced(by: 12), 8)
 
+            if !loggedFirstShard {
+                loggedFirstShard = true
+                AVPLogger.shared.log("First shard OK eye=\(streamIdx) shard=\(shardIdx)/\(shardCount) len=\(payloadLen) fid=\(frameIdx)")
+            }
+
             let payload = Data(bytes: base.advanced(by: kShardHeaderSize), count: payloadLen)
             if let full = reassemblers[streamIdx].push(
                 frameIdx: frameIdx,
@@ -284,12 +299,16 @@ final class StreamClient: ObservableObject {
                 shardCount: shardCount,
                 payload: payload
             ) {
-                lock.withLock { state in
+                let totalNow = lock.withLock { state -> UInt64 in
                     state.latestEyeFrame[streamIdx] = full
                     state.latestEyeFrameId[streamIdx] += 1
                     state.bytesSinceTick += UInt64(full.count)
                     state.framesSinceTick += 1
                     state.totalFrames += 1
+                    return state.totalFrames
+                }
+                if totalNow <= 4 || totalNow % 180 == 0 {
+                    AVPLogger.shared.log("Reassembled eye=\(streamIdx) fid=\(frameIdx) bytes=\(full.count) total=\(totalNow)")
                 }
             }
         }
