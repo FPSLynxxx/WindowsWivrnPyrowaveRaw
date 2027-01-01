@@ -15,10 +15,13 @@ inline constexpr const char * kVrSettingsSection = "driver_wivrn_pyrowave";
 struct StreamerConfig
 {
 	uint16_t port = 9757;
+	int resolution_preset = 0;        // 0=Auto, 1=2160x2160, 2=2880x2304, 3=3520x2816, 4=4224x3392
 	uint32_t eye_width = 3520;        // 5:4 aspect matching Vision Pro 2.732:2.192 frustum (~33.5 PPD)
 	uint32_t eye_height = 2816;
 	float refresh_hz = 90.0f;
-	uint32_t bitrate_mbps = 150;      // PyroWave peripheral bitrate (both eyes combined)
+	int quality_preset = 1;           // 0=Low Latency, 1=Balanced, 2=Ultra, 3=Custom
+	uint32_t bitrate_mbps = 180;      // PyroWave peripheral bitrate (both eyes combined)
+	bool fovea_enabled = true;        // Master toggle for lossless RAW fovea
 	uint16_t fovea_raw_size = 256;    // Lossless RAW 4:4:4 fovea patch per eye (0 = disable)
 	uint16_t fovea_feather = 16;      // Cosine feather border width (luma px)
 	float cpd_nyquist = 22.0f;        // pyrowave-vr VR CSF Nyquist cycles/deg
@@ -27,7 +30,11 @@ struct StreamerConfig
 	float fov_deg = 110.0f;           // Symmetric SteamVR capture FOV in degrees
 	uint64_t universe_id = 30;        // SteamVR chaperone universe ID
 	bool tcp_only = false;            // Default: paced UDP for 90 fps; toggleable to TCP-only
-	bool perf_overlay = true;         // Floating in-VR performance HUD overlay
+	bool stream_audio = true;         // Live WASAPI loopback audio streaming toggle
+	bool enable_haptics = true;       // Forward controller haptic vibration to headset
+	float haptic_strength = 1.0f;     // Controller haptic amplitude multiplier [0.1..1.5]
+	bool auto_bandwidth_guard = true; // Cap peripheral bitrate so total <= 520 Mbps on Wi-Fi
+	bool perf_overlay = false;        // Deprecated
 	bool fovea_rgb444 = true;         // True 24-bit raw RGB 4:4:4 fovea (zero chroma subsampling)
 	bool fovea_debug_box = false;     // Draw 3px highlight outline around RAW fovea rect in VR
 	bool fovea_warp = true;           // Non-linear parafoveal warp (3.4x denser parafovea, matches Steam Frame FFR)

@@ -223,7 +223,7 @@ void NetTransport::accept_loop()
 					uint8_t ch = 2;
 					if (audio_cap_->start(
 					            [this](std::span<const uint8_t> pcm) {
-						            if (wivrn_ && is_wivrn_client_.load())
+						            if (audio_enabled_.load() && wivrn_ && is_wivrn_client_.load())
 							            wivrn_->send_audio(pcm);
 					            },
 					            sr,

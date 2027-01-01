@@ -103,6 +103,9 @@ public:
 	/// Forwards OpenVR controller haptic vibration to connected WiVRn headset.
 	void send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude);
 
+	/// Live toggle for WASAPI loopback PC audio streaming to headset.
+	void set_audio_enabled(bool enabled) { audio_enabled_.store(enabled); }
+
 	/// Returns human-readable peer IPv4 string (e.g. "192.168.1.142") when connected.
 	std::string peer_ip_string() const;
 
@@ -117,6 +120,7 @@ private:
 	std::atomic<bool> running_{false};
 	std::atomic<bool> connected_{false};
 	std::atomic<bool> is_wivrn_client_{false};
+	std::atomic<bool> audio_enabled_{true};
 
 	uintptr_t listen_sock_ = ~uintptr_t(0);
 	uintptr_t client_tcp_ = ~uintptr_t(0);

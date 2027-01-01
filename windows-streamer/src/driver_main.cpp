@@ -80,10 +80,17 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	};
 
 	c.port = static_cast<uint16_t>(std::clamp<int32_t>(read_i("port", c.port), 1024, 65535));
+	c.resolution_preset = std::clamp<int32_t>(read_i("resolution_preset", c.resolution_preset), 0, 4);
 	c.eye_width = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_width", c.eye_width), 256, 5120)) & ~1u;
 	c.eye_height = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_height", c.eye_height), 256, 5120)) & ~1u;
+	if (c.resolution_preset == 1) { c.eye_width = 2160; c.eye_height = 2160; }
+	else if (c.resolution_preset == 2) { c.eye_width = 2880; c.eye_height = 2304; }
+	else if (c.resolution_preset == 3) { c.eye_width = 3520; c.eye_height = 2816; }
+	else if (c.resolution_preset == 4) { c.eye_width = 4224; c.eye_height = 3392; }
 	c.refresh_hz = std::clamp(read_f("refresh_hz", c.refresh_hz), 60.0f, 144.0f);
+	c.quality_preset = std::clamp<int32_t>(read_i("quality_preset", c.quality_preset), 0, 3);
 	c.bitrate_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("bitrate_mbps", c.bitrate_mbps), 20, 1000));
+	c.fovea_enabled = read_b("fovea_enabled", c.fovea_enabled);
 	c.fovea_raw_size = static_cast<uint16_t>(std::clamp<int32_t>(read_i("fovea_raw_size", c.fovea_raw_size), 0, 1024) & ~1);
 	c.fovea_feather = static_cast<uint16_t>(std::clamp<int32_t>(read_i("fovea_feather", c.fovea_feather), 0, 64));
 	c.cpd_nyquist = std::clamp(read_f("cpd_nyquist", c.cpd_nyquist), 4.0f, 64.0f);
@@ -92,6 +99,10 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.fov_deg = std::clamp(read_f("fov_deg", c.fov_deg), 70.0f, 130.0f);
 	c.universe_id = static_cast<uint64_t>(std::max<int32_t>(1, read_i("universe_id", static_cast<int32_t>(c.universe_id))));
 	c.tcp_only = read_b("tcp_only", c.tcp_only);
+	c.stream_audio = read_b("stream_audio", c.stream_audio);
+	c.enable_haptics = read_b("enable_haptics", c.enable_haptics);
+	c.haptic_strength = std::clamp(read_f("haptic_strength", c.haptic_strength), 0.1f, 1.5f);
+	c.auto_bandwidth_guard = read_b("auto_bandwidth_guard", c.auto_bandwidth_guard);
 	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
 	c.fovea_debug_box = read_b("fovea_debug_box", c.fovea_debug_box);
 	c.fovea_warp = read_b("fovea_warp", c.fovea_warp);
@@ -174,6 +185,7 @@ public:
 
 			enc_left_ = std::make_unique<wivrn_win::PyroWaveHybridEncoder>(ep);
 			enc_right_ = std::make_unique<wivrn_win::PyroWaveHybridEncoder>(ep);
+			apply_effective_encoder_params(false);
 		}
 		catch (...)
 		{
@@ -255,6 +267,57 @@ public:
 		return pose;
 	}
 
+	void apply_effective_encoder_params(bool wivrn_mode)
+	{
+		uint32_t eff_mbps = cfg_.bitrate_mbps;
+		uint16_t eff_fovea = cfg_.fovea_raw_size;
+		if (cfg_.quality_preset == 0) { eff_mbps = 120; eff_fovea = 192; }
+		else if (cfg_.quality_preset == 1) { eff_mbps = 180; eff_fovea = 256; }
+		else if (cfg_.quality_preset == 2) { eff_mbps = 300; eff_fovea = 320; }
+
+		uint16_t eff_feather = cfg_.fovea_feather;
+		float eff_cpd = cfg_.cpd_nyquist;
+		float eff_chroma = cfg_.chroma_cpd_scale;
+		bool eff_rgb444 = wivrn_mode ? false : cfg_.fovea_rgb444;
+		bool eff_warp = wivrn_mode ? false : cfg_.fovea_warp;
+
+		if (wivrn_mode && net_)
+		{
+			const auto wi = net_->wivrn_info();
+			if (cfg_.quality_preset == 3 && wi.fovea_raw_size <= 1024)
+				eff_fovea = wi.fovea_raw_size;
+			if (wi.fovea_feather <= 64)
+				eff_feather = wi.fovea_feather;
+			if (wi.cpd_nyquist >= 4.0f && wi.cpd_nyquist <= 64.0f)
+				eff_cpd = wi.cpd_nyquist;
+			if (wi.chroma_cpd_scale >= 0.5f && wi.chroma_cpd_scale <= 4.0f)
+				eff_chroma = wi.chroma_cpd_scale;
+		}
+		if (!cfg_.fovea_enabled)
+			eff_fovea = 0;
+
+		// Auto Wi-Fi Bandwidth Guard: keep Peripheral + RAW Fovea <= 520 Mbps to avoid UDP burst drops
+		if (cfg_.auto_bandwidth_guard && eff_fovea > 0)
+		{
+			const double bpp = eff_rgb444 ? 3.0 : 1.5;
+			const double raw_mbps = (double(eff_fovea) * eff_fovea * bpp * 2.0 * 8.0 * cfg_.refresh_hz) / 1e6;
+			const double max_periph = std::max(40.0, 520.0 - raw_mbps);
+			if (eff_mbps > static_cast<uint32_t>(max_periph))
+				eff_mbps = static_cast<uint32_t>(max_periph);
+		}
+
+		eff_fovea_size_ = eff_fovea;
+		eff_rgb444_ = eff_rgb444;
+		const uint32_t per_eye_bps = (eff_mbps * 1'000'000u) / 2u;
+		if (enc_left_)
+			enc_left_->update_runtime_params(per_eye_bps, eff_fovea, eff_feather, eff_cpd, eff_chroma, eff_rgb444, eff_warp);
+		if (enc_right_)
+			enc_right_->update_runtime_params(per_eye_bps, eff_fovea, eff_feather, eff_cpd, eff_chroma, eff_rgb444, eff_warp);
+	}
+
+	bool haptics_enabled() const { return cfg_.enable_haptics; }
+	float haptic_strength() const { return cfg_.haptic_strength; }
+
 	void RunFrame()
 	{
 		if (object_id_ != vr::k_unTrackedDeviceIndexInvalid)
@@ -263,39 +326,12 @@ public:
 			if (proximity_handle_ != vr::k_ulInvalidInputComponentHandle)
 				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
 
-			// Auto-switch per-headset profile when a stock WiVRn client (Steam Frame) connects/disconnects:
-			// Stock Steam Frame pyrowave_decoder.cpp decodes NV12 PYRX v3 without custom RGB444/warp flags,
-			// and we honor the client's requested pyrowave_options (fovea_raw_size, feather, cpd, debug box).
+			// Auto-switch per-headset profile when a stock WiVRn client (Steam Frame) connects/disconnects
 			const bool wivrn_mode = (net_ && net_->is_wivrn_client());
 			if (wivrn_mode != last_wivrn_mode_)
 			{
 				last_wivrn_mode_ = wivrn_mode;
-				const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
-				uint16_t eff_fovea = cfg_.fovea_raw_size;
-				uint16_t eff_feather = cfg_.fovea_feather;
-				float eff_cpd = cfg_.cpd_nyquist;
-				float eff_chroma = cfg_.chroma_cpd_scale;
-				bool eff_rgb444 = cfg_.fovea_rgb444;
-				bool eff_warp = cfg_.fovea_warp;
-				if (wivrn_mode)
-				{
-					const auto wi = net_->wivrn_info();
-					eff_rgb444 = false;
-					eff_warp = false;
-					if (wi.fovea_raw_size <= 1024)
-						eff_fovea = wi.fovea_raw_size;
-					if (wi.fovea_feather <= 64)
-						eff_feather = wi.fovea_feather;
-					if (wi.cpd_nyquist >= 4.0f && wi.cpd_nyquist <= 64.0f)
-						eff_cpd = wi.cpd_nyquist;
-					if (wi.chroma_cpd_scale >= 0.5f && wi.chroma_cpd_scale <= 4.0f)
-						eff_chroma = wi.chroma_cpd_scale;
-					cfg_.fovea_debug_box = wi.fovea_debug_box;
-				}
-				if (enc_left_)
-					enc_left_->update_runtime_params(per_eye_bps, eff_fovea, eff_feather, eff_cpd, eff_chroma, eff_rgb444, eff_warp);
-				if (enc_right_)
-					enc_right_->update_runtime_params(per_eye_bps, eff_fovea, eff_feather, eff_cpd, eff_chroma, eff_rgb444, eff_warp);
+				apply_effective_encoder_params(wivrn_mode);
 				drv_log(std::string("ClientProfile: ") + (wivrn_mode ? "Steam Frame / WiVRn (NV12 PYRX)" : "VisionPro (RGB444/warp)"));
 			}
 
@@ -331,40 +367,47 @@ public:
 				}
 			}
 
-			// Hot-reload live PyroWave / RAW Fovea / IPD / FOV settings from SteamVR VRSettings every ~0.5s
+			// Hot-reload live PyroWave / RAW Fovea / Audio / Haptics settings from SteamVR VRSettings every ~0.5s
 			const auto now = std::chrono::steady_clock::now();
 			if (now - last_settings_poll_ >= std::chrono::milliseconds(500))
 			{
 				last_settings_poll_ = now;
 				auto next = load_steamvr_settings(cfg_);
 				const bool enc_changed =
+				        next.quality_preset != cfg_.quality_preset ||
 				        next.bitrate_mbps != cfg_.bitrate_mbps ||
+				        next.fovea_enabled != cfg_.fovea_enabled ||
 				        next.fovea_raw_size != cfg_.fovea_raw_size ||
 				        next.fovea_feather != cfg_.fovea_feather ||
 				        next.fovea_rgb444 != cfg_.fovea_rgb444 ||
 				        next.fovea_warp != cfg_.fovea_warp ||
+				        next.auto_bandwidth_guard != cfg_.auto_bandwidth_guard ||
 				        std::abs(next.cpd_nyquist - cfg_.cpd_nyquist) > 1e-3f ||
 				        std::abs(next.chroma_cpd_scale - cfg_.chroma_cpd_scale) > 1e-3f;
 				if (enc_changed)
 				{
+					cfg_.quality_preset = next.quality_preset;
 					cfg_.bitrate_mbps = next.bitrate_mbps;
+					cfg_.fovea_enabled = next.fovea_enabled;
 					cfg_.fovea_raw_size = next.fovea_raw_size;
 					cfg_.fovea_feather = next.fovea_feather;
 					cfg_.fovea_rgb444 = next.fovea_rgb444;
 					cfg_.fovea_warp = next.fovea_warp;
+					cfg_.auto_bandwidth_guard = next.auto_bandwidth_guard;
 					cfg_.cpd_nyquist = next.cpd_nyquist;
 					cfg_.chroma_cpd_scale = next.chroma_cpd_scale;
-					const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
-					const bool eff_rgb444 = last_wivrn_mode_ ? false : cfg_.fovea_rgb444;
-					const bool eff_warp = last_wivrn_mode_ ? false : cfg_.fovea_warp;
-					if (enc_left_)
-						enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
-					if (enc_right_)
-						enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, eff_rgb444, eff_warp);
-					drv_log("HotReload: bitrate=" + std::to_string(cfg_.bitrate_mbps) + "Mbps fovea=" +
-					        std::to_string(cfg_.fovea_raw_size) + "px rgb444=" + (eff_rgb444 ? "1" : "0") +
-					        " warp=" + (eff_warp ? "1" : "0") + " feather=" + std::to_string(cfg_.fovea_feather));
+					apply_effective_encoder_params(last_wivrn_mode_);
+					drv_log("HotReload: preset=" + std::to_string(cfg_.quality_preset) +
+					        " fovea=" + std::to_string(eff_fovea_size_) + "px rgb444=" + (eff_rgb444_ ? "1" : "0"));
 				}
+				if (next.stream_audio != cfg_.stream_audio)
+				{
+					cfg_.stream_audio = next.stream_audio;
+					if (net_)
+						net_->set_audio_enabled(cfg_.stream_audio);
+				}
+				cfg_.enable_haptics = next.enable_haptics;
+				cfg_.haptic_strength = next.haptic_strength;
 				if (std::abs(next.ipd_mm - cfg_.ipd_mm) > 1e-3f)
 				{
 					cfg_.ipd_mm = next.ipd_mm;
@@ -601,9 +644,8 @@ public:
 				ema_pres_ms_ = (ema_pres_ms_ < 0.01f) ? pres_ms : (ema_pres_ms_ * 0.85f + pres_ms * 0.15f);
 
 				const double total_bytes = double(wire_left_.size() + wire_right_.size());
-				const bool eff_rgb444 = last_wivrn_mode_ ? false : cfg_.fovea_rgb444;
-				const double bpp = eff_rgb444 ? 3.0 : 1.5;
-				const double raw_bytes = (cfg_.fovea_raw_size > 0) ? (double(cfg_.fovea_raw_size) * cfg_.fovea_raw_size * bpp * 2.0) : 0.0;
+				const double bpp = eff_rgb444_ ? 3.0 : 1.5;
+				const double raw_bytes = (eff_fovea_size_ > 0) ? (double(eff_fovea_size_) * eff_fovea_size_ * bpp * 2.0) : 0.0;
 				const double total_mbps = (total_bytes * 8.0 * ema_fps_) / 1e6;
 				const double raw_mbps = (raw_bytes * 8.0 * ema_fps_) / 1e6;
 				last_total_mbps_ = static_cast<float>(total_mbps);
@@ -716,6 +758,8 @@ private:
 	float last_periph_mbps_ = 0.0f;
 	float last_client_ipd_ = 0.0f;
 	bool last_wivrn_mode_ = false;
+	uint16_t eff_fovea_size_ = 256;
+	bool eff_rgb444_ = true;
 	wivrn_win::LiveStatsWriter stats_writer_;
 };
 
@@ -853,6 +897,7 @@ public:
 		cfg_ = load_steamvr_settings(wivrn_win::load_config_file(get_config_path()));
 		net_ = std::make_unique<wivrn_win::NetTransport>();
 		net_->set_stream_dims(cfg_.eye_width, cfg_.eye_height, cfg_.refresh_hz);
+		net_->set_audio_enabled(cfg_.stream_audio);
 		net_->start(cfg_.port, cfg_.tcp_only);
 
 		hmd_ = std::make_unique<PyroWaveHmdDriver>(cfg_, net_.get());
@@ -903,13 +948,14 @@ public:
 		vr::VREvent_t ev{};
 		while (vr::VRServerDriverHost()->PollNextEvent(&ev, sizeof(ev)))
 		{
-			if (ev.eventType == vr::VREvent_Input_HapticVibration && net_)
+			if (ev.eventType == vr::VREvent_Input_HapticVibration && net_ && (!hmd_ || hmd_->haptics_enabled()))
 			{
 				const auto & hv = ev.data.hapticVibration;
+				const float amp = std::clamp(hv.fAmplitude * (hmd_ ? hmd_->haptic_strength() : 1.0f), 0.0f, 1.0f);
 				if (ctrl_left_ && hv.componentHandle == ctrl_left_->haptic_handle())
-					net_->send_haptic(0, hv.fDurationSeconds, hv.fFrequency, hv.fAmplitude);
+					net_->send_haptic(0, hv.fDurationSeconds, hv.fFrequency, amp);
 				else if (ctrl_right_ && hv.componentHandle == ctrl_right_->haptic_handle())
-					net_->send_haptic(1, hv.fDurationSeconds, hv.fFrequency, hv.fAmplitude);
+					net_->send_haptic(1, hv.fDurationSeconds, hv.fFrequency, amp);
 			}
 		}
 	}

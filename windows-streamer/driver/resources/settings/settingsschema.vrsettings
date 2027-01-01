@@ -12,64 +12,165 @@
         "text": "Live connection state, FPS, GPU encode time, and Peripheral vs. RAW Fovea bandwidth."
       },
       {
+        "name": "/settings/driver_wivrn_pyrowave/quality_preset",
+        "type": "int",
+        "control": "segment",
+        "label": "Quality Preset",
+        "text": "One-click streaming profile. Choose Custom to unlock manual bitrate and fovea size sliders.",
+        "explainer": "Low Latency (120 Mbps / 192 px), Balanced (180 Mbps / 256 px), Ultra (300 Mbps / 320 px), or Custom.",
+        "options": [
+          { "value": 0, "label": "Low Latency" },
+          { "value": 1, "label": "Balanced" },
+          { "value": 2, "label": "Ultra" },
+          { "value": 3, "label": "Custom" }
+        ]
+      },
+      {
         "name": "/settings/driver_wivrn_pyrowave/bitrate_mbps",
         "type": "int",
         "control": "slider",
         "label": "Peripheral Bitrate (Mbps)",
-        "text": "Target bitrate for the PyroWave wavelet peripheral stream (total across both eyes). Higher values improve edge sharpness outside the RAW fovea.",
-        "explainer": "Total PyroWave wavelet bitrate across both eyes (excludes uncompressed RAW fovea). Recommended: 150–300 Mbps on Wi-Fi 6E / 7.",
+        "text": "Target bitrate for the PyroWave wavelet peripheral stream (both eyes combined). Higher values improve edge sharpness outside the RAW fovea.",
+        "explainer": "Total PyroWave peripheral bitrate across both eyes (excludes uncompressed RAW fovea). Recommended: 150–300 Mbps on Wi-Fi 6E/7.",
         "min": 20,
         "max": 600,
         "step": 10,
-        "decimals": 0
+        "decimals": 0,
+        "requires": {
+          "/settings/driver_wivrn_pyrowave/quality_preset": 3
+        }
       },
       {
-        "name": "/settings/driver_wivrn_pyrowave/fovea_raw_size",
+        "name": "/settings/driver_wivrn_pyrowave/fovea_enabled",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Lossless RAW Fovea",
+        "text": "Composites an uncompressed, bit-exact lossless pixel patch at your gaze center over the PyroWave peripheral.",
+        "explainer": "Turn off to stream pure PyroWave wavelet video with lower Wi-Fi bandwidth.",
+        "on_subsection": [
+          {
+            "name": "/settings/driver_wivrn_pyrowave/fovea_raw_size",
+            "type": "int",
+            "control": "slider",
+            "label": "RAW Fovea Size (px)",
+            "text": "Width and height in pixels of the uncompressed, bit-exact lossless fovea square centered on your gaze.",
+            "explainer": "Uncompressed gaze patch size per eye. Recommended: 256 px (~350–450 Mbps total @ 90 Hz).",
+            "min": 128,
+            "max": 512,
+            "step": 32,
+            "decimals": 0,
+            "requires": {
+              "/settings/driver_wivrn_pyrowave/quality_preset": 3
+            }
+          },
+          {
+            "name": "/settings/driver_wivrn_pyrowave/fovea_debug_box",
+            "type": "bool",
+            "control": "toggle",
+            "label": "Show Fovea Debug Box",
+            "text": "Draws a colored outline around the uncompressed RAW fovea patch to verify gaze alignment and patch size in-headset.",
+            "explainer": "Highlights the exact lossless RAW fovea boundary in-headset."
+          },
+          {
+            "name": "/settings/driver_wivrn_pyrowave/fovea_feather",
+            "type": "int",
+            "control": "slider",
+            "label": "Fovea Feather Width (px)",
+            "text": "Width of the smooth cosine blend border between the lossless RAW fovea and the PyroWave peripheral.",
+            "explainer": "Cosine blend transition width around the RAW fovea edge (default: 16 px).",
+            "min": 0,
+            "max": 64,
+            "step": 4,
+            "decimals": 0,
+            "advanced_only": true
+          },
+          {
+            "name": "/settings/driver_wivrn_pyrowave/fovea_rgb444",
+            "type": "bool",
+            "control": "toggle",
+            "label": "RAW Fovea 4:4:4 RGB (Vision Pro)",
+            "text": "Send full 24-bit uncompressed RGB 4:4:4 inside the fovea instead of 4:2:0 NV12. Automatically switches to NV12 for Steam Frame.",
+            "explainer": "Full 24-bit RGB 4:4:4 fovea for Apple Vision Pro. Auto-switches to NV12 when a Steam Frame connects.",
+            "advanced_only": true
+          },
+          {
+            "name": "/settings/driver_wivrn_pyrowave/fovea_warp",
+            "type": "bool",
+            "control": "toggle",
+            "label": "Non-Linear Parafoveal Warp (Vision Pro)",
+            "text": "Concentrates peripheral bitrate in the ring immediately outside the RAW fovea (~3.4x denser parafovea). Automatically disabled for Steam Frame.",
+            "explainer": "Reduces compression artifacts right outside the RAW fovea on Vision Pro. Auto-disabled for Steam Frame.",
+            "advanced_only": true
+          }
+        ]
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/stream_audio",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Stream PC Audio to Headset",
+        "text": "Captures default Windows playback audio via WASAPI loopback and streams it live to your Steam Frame / WiVRn headset.",
+        "explainer": "Disable if you prefer using PC wireless headphones instead of headset speakers."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/enable_haptics",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Controller Haptics",
+        "text": "Forwards SteamVR controller rumble pulses to your connected WiVRn headset controllers.",
+        "on_subsection": [
+          {
+            "name": "/settings/driver_wivrn_pyrowave/haptic_strength",
+            "type": "float",
+            "control": "slider",
+            "label": "Haptic Strength",
+            "text": "Multiplier applied to controller vibration intensity (1.0 = game default).",
+            "explainer": "Scale controller rumble intensity from 0.1x to 1.5x.",
+            "min": 0.1,
+            "max": 1.5,
+            "step": 0.1,
+            "decimals": 1
+          }
+        ]
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/resolution_preset",
         "type": "int",
-        "control": "slider",
-        "label": "RAW Fovea Size (px, 0 = Off)",
-        "text": "Width and height in pixels of the uncompressed, bit-exact lossless fovea square centered on your gaze. Set to 0 for pure PyroWave.",
-        "explainer": "Size of the bit-exact lossless uncompressed patch at your gaze center (0 = pure PyroWave). Recommended: 256 px (~350–450 Mbps total @ 90 Hz).",
-        "min": 0,
-        "max": 640,
-        "step": 32,
-        "decimals": 0
+        "control": "select",
+        "label": "Render Resolution",
+        "text": "Per-eye render resolution reported to SteamVR with locked aspect ratio. Requires a SteamVR restart.",
+        "explainer": "Select your headset's native resolution (requires SteamVR restart).",
+        "requires_restart": true,
+        "options": [
+          { "value": 0, "label": "Auto (Default)" },
+          { "value": 1, "label": "Steam Frame Native (2160 x 2160)" },
+          { "value": 2, "label": "Balanced (2880 x 2304)" },
+          { "value": 3, "label": "Vision Pro Sharp (3520 x 2816)" },
+          { "value": 4, "label": "Vision Pro Ultra (4224 x 3392)" }
+        ]
       },
       {
-        "name": "/settings/driver_wivrn_pyrowave/fovea_feather",
-        "type": "int",
-        "control": "slider",
-        "label": "Fovea Feather Width (px)",
-        "text": "Width of the smooth cosine blend border between the lossless RAW fovea and the PyroWave peripheral.",
-        "explainer": "Cosine blend transition width around the RAW fovea edge to hide seams. Recommended: 16 px.",
-        "min": 0,
-        "max": 64,
-        "step": 4,
-        "decimals": 0
+        "name": "/settings/driver_wivrn_pyrowave/refresh_hz",
+        "type": "float",
+        "control": "select",
+        "label": "Refresh Rate (Hz)",
+        "text": "Target display refresh rate reported to SteamVR. Match your headset's refresh rate (90 Hz recommended). Requires a SteamVR restart.",
+        "explainer": "Target HMD refresh rate (requires SteamVR restart). 90 Hz recommended.",
+        "requires_restart": true,
+        "options": [
+          { "value": 72.0, "label": "72 Hz" },
+          { "value": 90.0, "label": "90 Hz" },
+          { "value": 120.0, "label": "120 Hz" }
+        ]
       },
       {
-        "name": "/settings/driver_wivrn_pyrowave/fovea_rgb444",
+        "name": "/settings/driver_wivrn_pyrowave/auto_bandwidth_guard",
         "type": "bool",
         "control": "toggle",
-        "label": "RAW Fovea 4:4:4 RGB (Vision Pro)",
-        "text": "Send full 24-bit uncompressed RGB 4:4:4 inside the fovea instead of 4:2:0 NV12 for razor-sharp colored text. Auto-switches to NV12 for Steam Frame.",
-        "explainer": "Full 24-bit RGB 4:4:4 inside the fovea for Apple Vision Pro (zero chroma subsampling). Automatically switches to NV12 when a Steam Frame connects."
-      },
-      {
-        "name": "/settings/driver_wivrn_pyrowave/fovea_warp",
-        "type": "bool",
-        "control": "toggle",
-        "label": "Non-Linear Parafoveal Warp (Vision Pro)",
-        "text": "Warps the PyroWave peripheral to pack ~3.4x more pixel density into the ring right outside the RAW fovea, reducing compression artifacts near center view.",
-        "explainer": "Concentrates PyroWave peripheral resolution in the ring immediately outside the RAW fovea (Vision Pro). Automatically disabled for Steam Frame."
-      },
-      {
-        "name": "/settings/driver_wivrn_pyrowave/fovea_debug_box",
-        "type": "bool",
-        "control": "toggle",
-        "label": "Show Fovea Debug Box",
-        "text": "Draws a colored outline around the uncompressed RAW fovea patch so you can verify gaze alignment and patch size in-headset.",
-        "explainer": "Highlights the exact boundary of the lossless RAW fovea box in-headset for alignment testing."
+        "label": "Auto Wi-Fi Bandwidth Guard",
+        "text": "Automatically caps peripheral bitrate so Peripheral + RAW Fovea stays under 520 Mbps to prevent Wi-Fi UDP burst drops.",
+        "explainer": "Prevents UDP packet drops / purple flashes when combining high bitrate with a large RAW fovea.",
+        "advanced_only": true
       },
       {
         "name": "/settings/driver_wivrn_pyrowave/cpd_nyquist",
@@ -89,7 +190,7 @@
         "type": "float",
         "control": "slider",
         "label": "Chroma CSF Scale",
-        "text": "Scales wavelet quantization aggressiveness on chroma (Cb/Cr) channels relative to luma. Higher values allocate more bits to luma sharpness.",
+        "text": "Scales wavelet quantization aggressiveness on chroma (Cb/Cr) channels relative to luma.",
         "explainer": "Relative chroma quantization weight for PyroWave peripheral (default: 1.25).",
         "min": 0.5,
         "max": 3.0,
@@ -98,56 +199,12 @@
         "advanced_only": true
       },
       {
-        "name": "/settings/driver_wivrn_pyrowave/eye_width",
-        "type": "int",
-        "control": "select",
-        "label": "Render Width Per Eye",
-        "text": "Horizontal render target resolution per eye reported to SteamVR. Requires a SteamVR restart to take effect.",
-        "explainer": "Per-eye horizontal render resolution (requires SteamVR restart). Use 2160 for Steam Frame or 3520/4224 for Vision Pro.",
-        "requires_restart": true,
-        "options": [
-          { "value": 2160, "label": "2160 px (Steam Frame Native)" },
-          { "value": 2880, "label": "2880 px (High)" },
-          { "value": 3520, "label": "3520 px (Vision Pro 5:4)" },
-          { "value": 4224, "label": "4224 px (Ultra)" }
-        ]
-      },
-      {
-        "name": "/settings/driver_wivrn_pyrowave/eye_height",
-        "type": "int",
-        "control": "select",
-        "label": "Render Height Per Eye",
-        "text": "Vertical render target resolution per eye reported to SteamVR. Requires a SteamVR restart to take effect.",
-        "explainer": "Per-eye vertical render resolution (requires SteamVR restart). Match aspect ratio: 2160 (1:1) or 2816/3392 (5:4).",
-        "requires_restart": true,
-        "options": [
-          { "value": 2160, "label": "2160 px (1:1)" },
-          { "value": 2304, "label": "2304 px (5:4)" },
-          { "value": 2816, "label": "2816 px (Vision Pro 5:4)" },
-          { "value": 3392, "label": "3392 px (Ultra 5:4)" }
-        ]
-      },
-      {
-        "name": "/settings/driver_wivrn_pyrowave/refresh_hz",
-        "type": "float",
-        "control": "select",
-        "label": "Refresh Rate (Hz)",
-        "text": "Target display refresh rate reported to SteamVR. Match your headset's refresh rate (90 Hz recommended). Requires a SteamVR restart.",
-        "explainer": "Target HMD refresh rate (requires SteamVR restart). 90 Hz recommended for Vision Pro and Steam Frame.",
-        "requires_restart": true,
-        "options": [
-          { "value": 72.0, "label": "72 Hz" },
-          { "value": 90.0, "label": "90 Hz" },
-          { "value": 120.0, "label": "120 Hz" }
-        ]
-      },
-      {
         "name": "/settings/driver_wivrn_pyrowave/tcp_only",
         "type": "bool",
         "control": "toggle",
         "label": "TCP-Only Transport (Debug)",
-        "text": "Forces all video frames over TCP instead of paced UDP. Higher latency, but useful for diagnosing Wi-Fi UDP packet loss. Requires a SteamVR restart.",
-        "explainer": "Debug fallback: sends video over TCP instead of UDP (higher latency, zero packet loss). Requires SteamVR restart.",
+        "text": "Forces all video frames over TCP instead of paced UDP. Higher latency, useful for diagnosing Wi-Fi UDP packet loss. Requires a SteamVR restart.",
+        "explainer": "Debug fallback: sends video over TCP instead of UDP (requires SteamVR restart).",
         "requires_restart": true,
         "advanced_only": true
       }
