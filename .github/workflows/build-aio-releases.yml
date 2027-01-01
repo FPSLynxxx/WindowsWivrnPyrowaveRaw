@@ -13,6 +13,9 @@ on:
       - '.github/workflows/build-aio-releases.yml'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   windows-streamer-aio:
     name: Windows SteamVR Streamer AIO (x64)
@@ -128,7 +131,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            cmake ninja-build pkg-config ccache python3 \
+            cmake ninja-build pkg-config ccache python3 patchelf \
             libvulkan-dev glslang-tools spirv-tools \
             libharfbuzz-dev libfreetype-dev libavcodec-dev libavutil-dev \
             libswscale-dev librsvg2-bin librsvg2-dev gettext libcurl4-openssl-dev \
@@ -161,7 +164,21 @@ jobs:
           mkdir -p dist-steamframe-arm64/bin dist-steamframe-arm64/lib
           find build-client/client -maxdepth 2 -type f -executable -name "wivrn*" -exec cp -av {} dist-steamframe-arm64/bin/ \;
           find build-client -name "libpyrowave-shared*.so*" -exec cp -av {} dist-steamframe-arm64/lib/ \;
+          # Bundle libktx so SteamOS/Steam Frame needs zero system package installs
+          find /usr/lib /usr/local/lib -maxdepth 3 -name "libktx.so*" -exec cp -av {} dist-steamframe-arm64/lib/ \; 2>/dev/null || true
+          for b in dist-steamframe-arm64/bin/*; do
+            [ -f "$b" ] && patchelf --set-rpath '$ORIGIN/../lib' "$b" || true
+          done
+          cat > dist-steamframe-arm64/bin/wivrn-pyrowave <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+          export LD_LIBRARY_PATH="${DIR}/lib:${LD_LIBRARY_PATH:-}"
+          exec "${DIR}/bin/wivrn" "$@"
+          EOF
+          chmod +x dist-steamframe-arm64/bin/wivrn-pyrowave
           cp tools/steamframe-aio.sh dist-steamframe-arm64/
+          cp COPYING dist-steamframe-arm64/LICENSE-GPLv3.txt
+          cp external/pyrowave-vr/LICENSE dist-steamframe-arm64/LICENSE-PYROWAVE-MIT.txt
           chmod +x dist-steamframe-arm64/steamframe-aio.sh
           tar -czf WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz -C dist-steamframe-arm64 .
 
@@ -170,3 +187,26 @@ jobs:
         with:
           name: WiVRn-PyroWave-SteamFrame-ARM64-AIO
           path: WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz
+
+  publish-latest-release:
+    name: Publish Rolling GitHub Release (latest)
+    needs: [windows-streamer-aio, steamframe-arm64-client-aio]
+    if: always() && (needs.windows-streamer-aio.result == 'success' || needs.steamframe-arm64-client-aio.result == 'success')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+      - name: Publish to rolling 'latest' release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release-assets/
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest release-assets/* --clobber
+          else
+            gh release create latest release-assets/* \
+              --title "WiVRn PyroWave VR (Latest Builds)" \
+              --notes "Pre-built Windows SteamVR Streamer AIO ZIP and Steam Frame ARM64 Client AIO Tarball."
+          fi
