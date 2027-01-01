@@ -222,14 +222,16 @@ final class VRStreamRenderer {
             let colorTex = drawable.colorTextures[texIdx]
             let depthTex = drawable.depthTextures[texIdx]
             if renderTick == 1 {
-                AVPLogger.shared.log("view[\(viewIdx)] texIdx=\(texIdx) slice=\(view.textureMap.sliceIndex) c=\(colorTex.width)x\(colorTex.height) t=\(colorTex.textureType.rawValue) f=\(colorTex.pixelFormat.rawValue) d=\(depthTex.width)x\(depthTex.height) df=\(depthTex.pixelFormat.rawValue)")
+                let t = view.tangents
+                let ex = view.transform.columns.3.x
+                AVPLogger.shared.log("view[\(viewIdx)] tangents=(\(String(format: "%.3f,%.3f,%.3f,%.3f", t.x, t.y, t.z, t.w))) eyeX=\(String(format: "%.4f", ex))")
             }
             let rpDesc = MTLRenderPassDescriptor()
             rpDesc.colorAttachments[0].texture = colorTex
             rpDesc.colorAttachments[0].slice = view.textureMap.sliceIndex
             rpDesc.colorAttachments[0].loadAction = .clear
             rpDesc.colorAttachments[0].storeAction = .store
-            rpDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.25, green: 0.05, blue: 0.25, alpha: 1.0)
+            rpDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.0, green: 0.0, blue: 0.0, alpha: 1.0)
 
             rpDesc.depthAttachment.texture = depthTex
             rpDesc.depthAttachment.slice = view.textureMap.sliceIndex
@@ -245,6 +247,7 @@ final class VRStreamRenderer {
             enc.setRenderPipelineState(pipelineState)
             enc.setDepthStencilState(depthState)
 
+            let vt = view.tangents
             if let dec = decoders[eye],
                let pY = dec.periphY,
                let pCb = dec.periphCb,
@@ -252,6 +255,11 @@ final class VRStreamRenderer {
                let fY = dec.foveaY,
                let fUV = dec.foveaUV {
                 var uniforms = dec.lastFoveaRect
+                uniforms.tanLeft = vt.x
+                uniforms.tanRight = vt.y
+                uniforms.tanTop = vt.z
+                uniforms.tanBottom = vt.w
+                uniforms.srcTan = 1.428148 // Matches SteamVR driver GetProjectionRaw tan(55 deg)
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<PyroWaveFoveaRect>.size, index: 0)
                 enc.setFragmentTexture(pY, index: 0)
                 enc.setFragmentTexture(pCb, index: 1)
@@ -261,7 +269,9 @@ final class VRStreamRenderer {
             } else {
                 var empty = PyroWaveFoveaRect(
                     fx: 0, fy: 0, fw: 0, fh: 0, feather: 0,
-                    eyeWidth: eyeWidth, eyeHeight: eyeHeight, hasFrame: 0
+                    eyeWidth: eyeWidth, eyeHeight: eyeHeight, hasFrame: 0,
+                    tanLeft: vt.x, tanRight: vt.y, tanTop: vt.z, tanBottom: vt.w,
+                    srcTan: 1.428148, pad0: 0, pad1: 0, pad2: 0
                 )
                 enc.setFragmentBytes(&empty, length: MemoryLayout<PyroWaveFoveaRect>.size, index: 0)
             }

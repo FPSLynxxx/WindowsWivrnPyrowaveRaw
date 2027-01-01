@@ -10,6 +10,14 @@ struct FoveaUniforms {
     uint eyeWidth;
     uint eyeHeight;
     uint hasFrame;
+    float tanLeft;
+    float tanRight;
+    float tanTop;
+    float tanBottom;
+    float srcTan;
+    float pad0;
+    float pad1;
+    float pad2;
 };
 
 struct VertexOut {
@@ -53,10 +61,6 @@ fragment float4 compositeEyeFragment(
     texture2d<float> foveaY   [[texture(3)]],
     texture2d<float> foveaUV  [[texture(4)]]
 ) {
-    if (in.uv.x < 0.06 && in.uv.y < 0.06) {
-        return (u.hasFrame > 0) ? float4(0.0, 1.0, 0.0, 1.0) : float4(1.0, 0.1, 0.1, 1.0);
-    }
-
     if (u.hasFrame == 0) {
         // Clearly visible cyan standby grid while waiting for first stream frame from PC
         float2 grid = abs(fract(in.uv * 16.0 - 0.5) - 0.5) / fwidth(in.uv * 16.0);
@@ -65,16 +69,27 @@ fragment float4 compositeEyeFragment(
         return float4(bg, 1.0);
     }
 
+    // Reproject Vision Pro asymmetric eye tangents onto SteamVR symmetric projection (tan_half = u.srcTan)
+    // so optical centers, stereo overlap, FOV, and IPD align 1:1.
+    float tanX = mix(-u.tanLeft, u.tanRight, in.uv.x);
+    float tanY = mix(u.tanTop, -u.tanBottom, in.uv.y);
+    float2 srcUV = float2((tanX / u.srcTan) * 0.5 + 0.5,
+                          (-tanY / u.srcTan) * 0.5 + 0.5);
+
+    if (srcUV.x < 0.0 || srcUV.x > 1.0 || srcUV.y < 0.0 || srcUV.y > 1.0) {
+        return float4(0.0, 0.0, 0.0, 1.0);
+    }
+
     constexpr sampler linSampler(filter::linear, address::clamp_to_edge);
     constexpr sampler nearSampler(filter::nearest, address::clamp_to_edge);
 
-    float y  = periphY.sample(linSampler, in.uv).r;
-    float cb = periphCb.sample(linSampler, in.uv).r;
-    float cr = periphCr.sample(linSampler, in.uv).r;
+    float y  = periphY.sample(linSampler, srcUV).r;
+    float cb = periphCb.sample(linSampler, srcUV).r;
+    float cr = periphCr.sample(linSampler, srcUV).r;
 
     if (u.fw > 0 && u.fh > 0) {
-        float px = in.uv.x * float(u.eyeWidth);
-        float py = in.uv.y * float(u.eyeHeight);
+        float px = srcUV.x * float(u.eyeWidth);
+        float py = srcUV.y * float(u.eyeHeight);
         float rx = px - float(u.fx);
         float ry = py - float(u.fy);
 
@@ -98,19 +113,6 @@ fragment float4 compositeEyeFragment(
             y  = mix(y,  fy_val,  alpha);
             cb = mix(cb, fcbcr.x, alpha);
             cr = mix(cr, fcbcr.y, alpha);
-        }
-    }
-
-    // Draw a subtle 2px cyan border around the 384x384 RAW fovea box so we can verify rendering & alignment
-    if (u.fw > 0 && u.fh > 0) {
-        float px = in.uv.x * float(u.eyeWidth);
-        float py = in.uv.y * float(u.eyeHeight);
-        float rx = px - float(u.fx);
-        float ry = py - float(u.fy);
-        if (rx >= 0.0 && rx < float(u.fw) && ry >= 0.0 && ry < float(u.fh)) {
-            if (rx < 3.0 || rx > float(u.fw) - 3.0 || ry < 3.0 || ry > float(u.fh) - 3.0) {
-                return float4(0.0, 1.0, 0.8, 1.0);
-            }
         }
     }
 

@@ -14,6 +14,14 @@ typedef struct PyroWaveFoveaRect {
     uint32_t eyeWidth;
     uint32_t eyeHeight;
     uint32_t hasFrame;
+    float tanLeft;
+    float tanRight;
+    float tanTop;
+    float tanBottom;
+    float srcTan;
+    float pad0;
+    float pad1;
+    float pad2;
 } PyroWaveFoveaRect;
 
 @interface PyroWaveAVPDecoder : NSObject

@@ -28,7 +28,7 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
     _foveaTexW = 0;
     _foveaTexH = 0;
 
-    _lastFoveaRect = PyroWaveFoveaRect{0, 0, 0, 0, 0, _width, _height, 0};
+    _lastFoveaRect = PyroWaveFoveaRect{0, 0, 0, 0, 0, _width, _height, 0, 1.0f, 1.0f, 1.0f, 1.0f, 1.428148f, 0, 0, 0};
 
     pyrowave_device_create_info devInfo{};
     devInfo.mtl_device = (__bridge void *)device;
@@ -172,7 +172,11 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
         _pwDecoder, (__bridge void *)commandBuffer, &bufs);
     if (res != PYROWAVE_SUCCESS) return NO;
 
-    PyroWaveFoveaRect rect{0, 0, 0, 0, 0, _width, _height, 1};
+    PyroWaveFoveaRect rect{};
+    rect.eyeWidth = _width;
+    rect.eyeHeight = _height;
+    rect.hasFrame = 1;
+    rect.srcTan = 1.428148f;
 
     if (off + sizeof(uint16_t) * 6 <= wireSize) {
         uint16_t fhdr[6] = {};
