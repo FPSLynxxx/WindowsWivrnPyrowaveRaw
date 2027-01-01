@@ -4,13 +4,15 @@
 #include <cstdint>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace wivrn_win
 {
 
 /// Minimal zero-dependency WinSock2 mDNS responder advertising `_wivrn._tcp.local.`
-/// on 224.0.0.251:5353 so stock Steam Frame / Linux / Android WiVRn clients
-/// automatically discover this Windows SteamVR streamer in their lobby.
+/// on 224.0.0.251:5353 across ALL active IPv4 interfaces (Ethernet, Wi-Fi, and
+/// Steam Frame 6 GHz Wireless Adapter / direct USB-WiFi dongle) so stock WiVRn
+/// clients automatically discover the fastest direct link.
 class MdnsAdvertiser
 {
 public:
@@ -24,9 +26,15 @@ public:
 	void stop();
 
 private:
+	struct AdapterIp
+	{
+		uint32_t ipv4_net = 0;
+		bool is_wireless_or_usb = false;
+	};
+
 	void thread_main();
 	void send_announcement(uintptr_t sock);
-	uint32_t detect_lan_ipv4() const;
+	std::vector<AdapterIp> detect_all_ipv4() const;
 
 	std::atomic<bool> running_{false};
 	std::thread thread_;
