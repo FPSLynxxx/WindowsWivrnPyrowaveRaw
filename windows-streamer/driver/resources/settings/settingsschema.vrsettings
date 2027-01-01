@@ -1,0 +1,135 @@
+[
+  {
+    "title": "PyroWave VR",
+    "controller": "wivrn_pyrowave_settings",
+    "show_without_hmd": true,
+    "values": [
+      {
+        "name": "/settings/driver_wivrn_pyrowave/bitrate_mbps",
+        "type": "int",
+        "control": "slider",
+        "label": "Peripheral Bitrate (Mbps)",
+        "min": 20,
+        "max": 600,
+        "step": 10,
+        "decimals": 0
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/fovea_raw_size",
+        "type": "int",
+        "control": "slider",
+        "label": "RAW Fovea Size (px, 0 = Off)",
+        "min": 0,
+        "max": 640,
+        "step": 32,
+        "decimals": 0
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/fovea_feather",
+        "type": "int",
+        "control": "slider",
+        "label": "Fovea Feather Width (px)",
+        "min": 0,
+        "max": 64,
+        "step": 4,
+        "decimals": 0
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/fovea_rgb444",
+        "type": "bool",
+        "control": "toggle",
+        "label": "RAW Fovea 4:4:4 RGB (Vision Pro)",
+        "text": "Send uncompressed 24-bit RGB 4:4:4 fovea (auto-switches to NV12 for Steam Frame)."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/fovea_warp",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Non-Linear Parafoveal Warp (Vision Pro)",
+        "text": "Concentrate peripheral bitrate in the ring immediately outside the RAW fovea."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/fovea_debug_box",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Show Fovea Debug Box",
+        "text": "Draw a highlight border around the lossless RAW fovea region."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/perf_overlay",
+        "type": "bool",
+        "control": "toggle",
+        "label": "In-VR Performance HUD",
+        "text": "Display floating FPS, encode latency, and Peripheral vs. Fovea Mbps overlay."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/cpd_nyquist",
+        "type": "float",
+        "control": "slider",
+        "label": "Wavelet CSF Nyquist (CPD)",
+        "min": 8.0,
+        "max": 48.0,
+        "step": 1.0,
+        "decimals": 1,
+        "advanced_only": true
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/chroma_cpd_scale",
+        "type": "float",
+        "control": "slider",
+        "label": "Chroma CSF Scale",
+        "min": 0.5,
+        "max": 3.0,
+        "step": 0.05,
+        "decimals": 2,
+        "advanced_only": true
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/eye_width",
+        "type": "int",
+        "control": "select",
+        "label": "Render Width Per Eye",
+        "requires_restart": true,
+        "options": [
+          { "value": 2160, "label": "2160 px (Steam Frame Native)" },
+          { "value": 2880, "label": "2880 px (High)" },
+          { "value": 3520, "label": "3520 px (Vision Pro 5:4)" },
+          { "value": 4224, "label": "4224 px (Ultra)" }
+        ]
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/eye_height",
+        "type": "int",
+        "control": "select",
+        "label": "Render Height Per Eye",
+        "requires_restart": true,
+        "options": [
+          { "value": 2160, "label": "2160 px (1:1)" },
+          { "value": 2304, "label": "2304 px (5:4)" },
+          { "value": 2816, "label": "2816 px (Vision Pro 5:4)" },
+          { "value": 3392, "label": "3392 px (Ultra 5:4)" }
+        ]
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/refresh_hz",
+        "type": "float",
+        "control": "select",
+        "label": "Refresh Rate (Hz)",
+        "requires_restart": true,
+        "options": [
+          { "value": 72.0, "label": "72 Hz" },
+          { "value": 90.0, "label": "90 Hz" },
+          { "value": 120.0, "label": "120 Hz" }
+        ]
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/tcp_only",
+        "type": "bool",
+        "control": "toggle",
+        "label": "TCP-Only Transport (Debug)",
+        "requires_restart": true,
+        "advanced_only": true
+      }
+    ]
+  }
+]
