@@ -14,15 +14,15 @@
       {
         "name": "/settings/driver_wivrn_pyrowave/quality_preset",
         "type": "int",
-        "control": "segment",
+        "control": "select",
         "label": "Quality Preset",
         "text": "One-click streaming profile. Choose Custom to unlock manual bitrate and fovea size sliders.",
-        "explainer": "Low Latency (120 Mbps / 192 px), Balanced (180 Mbps / 256 px), Ultra (300 Mbps / 320 px), or Custom.",
+        "explainer": "Choose a tuned preset or select Custom to unlock manual Bitrate and RAW Fovea Size sliders.",
         "options": [
-          { "value": 0, "label": "Low Latency" },
-          { "value": 1, "label": "Balanced" },
-          { "value": 2, "label": "Ultra" },
-          { "value": 3, "label": "Custom" }
+          { "value": 0, "label": "Low Latency (120 Mbps / 192 px)" },
+          { "value": 1, "label": "Balanced (180 Mbps / 256 px)" },
+          { "value": 2, "label": "Ultra (300 Mbps / 320 px)" },
+          { "value": 3, "label": "Custom (Manual Sliders)" }
         ]
       },
       {
