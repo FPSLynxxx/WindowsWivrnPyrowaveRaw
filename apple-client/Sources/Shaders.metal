@@ -77,6 +77,40 @@ static inline float3 quatRotate(float4 q, float3 v) {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+static inline float3 srgbToLinear(float3 c) {
+    float3 lo = c / 12.92;
+    float3 hi = pow(max((c + 0.055) / 1.055, float3(0.0)), float3(2.4));
+    return select(hi, lo, c <= 0.04045);
+}
+
+// Lightweight 5-tap Contrast-Adaptive Sharpening (CAS) for 1-channel luma
+static inline float casSampleY(texture2d<float> tex, sampler s, float2 uv, float2 texel, float strength) {
+    float c = tex.sample(s, uv).r;
+    float n = tex.sample(s, uv + float2(0.0, -texel.y)).r;
+    float so = tex.sample(s, uv + float2(0.0,  texel.y)).r;
+    float w = tex.sample(s, uv + float2(-texel.x, 0.0)).r;
+    float e = tex.sample(s, uv + float2( texel.x, 0.0)).r;
+    float mn = min(c, min(min(n, so), min(w, e)));
+    float mx = max(c, max(max(n, so), max(w, e)));
+    float amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));
+    float wt = -amp * (strength * 0.2);
+    return clamp((c + (n + so + w + e) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
+}
+
+// Lightweight 5-tap Contrast-Adaptive Sharpening (CAS) for RGB 4:4:4 fovea
+static inline float3 casSampleRGB(texture2d<float> tex, sampler s, float2 uv, float2 texel, float strength) {
+    float3 c = tex.sample(s, uv).rgb;
+    float3 n = tex.sample(s, uv + float2(0.0, -texel.y)).rgb;
+    float3 so = tex.sample(s, uv + float2(0.0,  texel.y)).rgb;
+    float3 w = tex.sample(s, uv + float2(-texel.x, 0.0)).rgb;
+    float3 e = tex.sample(s, uv + float2( texel.x, 0.0)).rgb;
+    float3 mn = min(c, min(min(n, so), min(w, e)));
+    float3 mx = max(c, max(max(n, so), max(w, e)));
+    float3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, float3(1e-4)), 0.0, 1.0));
+    float3 wt = -amp * (strength * 0.2);
+    return clamp((c + (n + so + w + e) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
+}
+
 static inline float3 bt709FullToRGB(float y, float cb, float cr) {
     float u = cb - 0.5;
     float v = cr - 0.5;
@@ -111,9 +145,9 @@ fragment float4 compositeEyeFragment(
     }
 
     constexpr sampler linSampler(filter::linear, address::clamp_to_edge);
-    constexpr sampler nearSampler(filter::nearest, address::clamp_to_edge);
 
-    float y  = periphY.sample(linSampler, srcUV).r;
+    float2 periphTexel = float2(1.0 / max(float(u.eyeWidth), 1.0), 1.0 / max(float(u.eyeHeight), 1.0));
+    float y  = casSampleY(periphY, linSampler, srcUV, periphTexel, 0.45);
     float cb = periphCb.sample(linSampler, srcUV).r;
     float cr = periphCr.sample(linSampler, srcUV).r;
     float3 rgb = bt709FullToRGB(y, cb, cr);
@@ -138,12 +172,14 @@ fragment float4 compositeEyeFragment(
             }
 
             if ((u.frameFlags & 2u) != 0u) {
-                // Uncompressed 24-bit RGB 4:4:4 fovea with smooth bilinear filtering (zero nearest-neighbor aliasing)
-                float3 frgb = foveaRGBA.sample(linSampler, fuv).rgb;
+                // Uncompressed 24-bit RGB 4:4:4 fovea with subtle CAS sharpening
+                float2 foveaTexel = float2(1.0 / float(u.fw), 1.0 / float(u.fh));
+                float3 frgb = casSampleRGB(foveaRGBA, linSampler, fuv, foveaTexel, 0.35);
                 rgb = mix(rgb, frgb, alpha);
             } else {
-                // Uncompressed RAW NV12 4:2:0 fovea with smooth bilinear filtering
-                float fy_val = foveaY.sample(linSampler, fuv).r;
+                // Uncompressed RAW NV12 4:2:0 fovea with subtle CAS luma sharpening
+                float2 foveaTexel = float2(1.0 / float(u.fw), 1.0 / float(u.fh));
+                float fy_val = casSampleY(foveaY, linSampler, fuv, foveaTexel, 0.35);
                 float2 fcbcr = foveaUV.sample(linSampler, fuv).rg;
                 y  = mix(y,  fy_val,  alpha);
                 cb = mix(cb, fcbcr.x, alpha);
@@ -162,5 +198,7 @@ fragment float4 compositeEyeFragment(
         }
     }
 
-    return float4(rgb, 1.0);
+    // Convert sRGB-encoded SteamVR/PyroWave RGB -> Linear for Vision Pro's .bgra8Unorm_srgb render target
+    // (fixes double-gamma washout and restores native OLED contrast & razor-sharp text)
+    return float4(srgbToLinear(rgb), 1.0);
 }

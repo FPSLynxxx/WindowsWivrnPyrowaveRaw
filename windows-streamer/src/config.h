@@ -64,9 +64,9 @@ inline StreamerConfig load_config_file(const std::string & path)
 		if (parse_num("port", v))
 			cfg.port = static_cast<uint16_t>(std::clamp(v, 1024.0, 65535.0));
 		else if (parse_num("eye_width", v))
-			cfg.eye_width = static_cast<uint32_t>(std::clamp(v, 256.0, 4096.0)) & ~1u;
+			cfg.eye_width = static_cast<uint32_t>(std::clamp(v, 256.0, 5120.0)) & ~1u;
 		else if (parse_num("eye_height", v))
-			cfg.eye_height = static_cast<uint32_t>(std::clamp(v, 256.0, 4096.0)) & ~1u;
+			cfg.eye_height = static_cast<uint32_t>(std::clamp(v, 256.0, 5120.0)) & ~1u;
 		else if (parse_num("refresh_hz", v))
 			cfg.refresh_hz = static_cast<float>(std::clamp(v, 60.0, 144.0));
 		else if (parse_num("bitrate_mbps", v))

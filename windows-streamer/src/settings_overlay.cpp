@@ -96,8 +96,8 @@ wivrn_win::StreamerConfig read_vr_settings()
 			return err == vr::VRSettingsError_None ? v : d;
 		};
 		c.port = static_cast<uint16_t>(std::clamp<int32_t>(ri("port", c.port), 1024, 65535));
-		c.eye_width = static_cast<uint32_t>(std::clamp<int32_t>(ri("eye_width", c.eye_width), 256, 4096)) & ~1u;
-		c.eye_height = static_cast<uint32_t>(std::clamp<int32_t>(ri("eye_height", c.eye_height), 256, 4096)) & ~1u;
+		c.eye_width = static_cast<uint32_t>(std::clamp<int32_t>(ri("eye_width", c.eye_width), 256, 5120)) & ~1u;
+		c.eye_height = static_cast<uint32_t>(std::clamp<int32_t>(ri("eye_height", c.eye_height), 256, 5120)) & ~1u;
 		c.refresh_hz = std::clamp(rf("refresh_hz", c.refresh_hz), 60.0f, 144.0f);
 		c.bitrate_mbps = static_cast<uint32_t>(std::clamp<int32_t>(ri("bitrate_mbps", c.bitrate_mbps), 20, 1000));
 		c.fovea_raw_size = static_cast<uint16_t>(std::clamp<int32_t>(ri("fovea_raw_size", c.fovea_raw_size), 0, 1024) & ~1);
@@ -501,7 +501,7 @@ struct OverlayApp
 		        {"Capture FOV", b_fov, (cfg.fov_deg - 90.0f) / 30.0f, 22, 23, true},
 		        {"VR Performance HUD", cfg.perf_overlay ? "ON (Lower FOV)" : "OFF", cfg.perf_overlay ? 1.0f : 0.0f, 30, 31, true},
 		        {"Transport Mode", cfg.tcp_only ? "TCP-Only (Lossless)" : "UDP (Low Latency)", cfg.tcp_only ? 1.0f : 0.0f, 24, 25, false},
-		        {"Eye Resolution", b_res, (cfg.eye_width - 2176.0f) / 1664.0f, 26, 27, false},
+		        {"Eye Resolution", b_res, (cfg.eye_width - 2560.0f) / 2048.0f, 26, 27, false},
 		        {"Refresh Rate", b_hz, (cfg.refresh_hz - 72.0f) / 48.0f, 28, 29, false},
 		};
 
@@ -562,8 +562,8 @@ struct OverlayApp
 
 	void handle_click(int id)
 	{
-		static constexpr uint32_t kResWPresets[] = {2176, 2560, 3072, 3520, 3840};
-		static constexpr uint32_t kResHPresets[] = {1728, 2048, 2432, 2816, 3072};
+		static constexpr uint32_t kResWPresets[] = {2560, 3072, 3520, 3840, 4224, 4608};
+		static constexpr uint32_t kResHPresets[] = {2048, 2432, 2816, 3072, 3392, 3648};
 		static constexpr float kHzPresets[] = {72.0f, 90.0f, 120.0f};
 		switch (id)
 		{
@@ -600,10 +600,10 @@ struct OverlayApp
 				break;
 			case 26:
 			case 27: {
-				int idx = 3;
-				for (int i = 0; i < 5; ++i)
+				int idx = 2;
+				for (int i = 0; i < 6; ++i)
 					if (kResWPresets[i] == cfg.eye_width) idx = i;
-				idx = std::clamp(idx + (id == 27 ? 1 : -1), 0, 4);
+				idx = std::clamp(idx + (id == 27 ? 1 : -1), 0, 5);
 				cfg.eye_width = kResWPresets[idx];
 				cfg.eye_height = kResHPresets[idx];
 				break;

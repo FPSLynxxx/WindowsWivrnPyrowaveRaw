@@ -137,7 +137,7 @@ static constexpr uint32_t kPyroWaveFlagHasPoseQuat = 8u;
 - (BOOL)recreateDecoderWidth:(uint32_t)newW height:(uint32_t)newH {
     uint32_t w = newW & ~1u;
     uint32_t h = newH & ~1u;
-    if (w < 256 || h < 256 || w > 4096 || h > 4096) return NO;
+    if (w < 256 || h < 256 || w > 5120 || h > 5120) return NO;
     if (w == _width && h == _height && _pwDecoder && _periphY && _periphCb && _periphCr) return YES;
 
     if (_pwDecoder) {

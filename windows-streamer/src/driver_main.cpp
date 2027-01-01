@@ -76,8 +76,8 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	};
 
 	c.port = static_cast<uint16_t>(std::clamp<int32_t>(read_i("port", c.port), 1024, 65535));
-	c.eye_width = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_width", c.eye_width), 256, 4096)) & ~1u;
-	c.eye_height = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_height", c.eye_height), 256, 4096)) & ~1u;
+	c.eye_width = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_width", c.eye_width), 256, 5120)) & ~1u;
+	c.eye_height = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_height", c.eye_height), 256, 5120)) & ~1u;
 	c.refresh_hz = std::clamp(read_f("refresh_hz", c.refresh_hz), 60.0f, 144.0f);
 	c.bitrate_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("bitrate_mbps", c.bitrate_mbps), 20, 1000));
 	c.fovea_raw_size = static_cast<uint16_t>(std::clamp<int32_t>(read_i("fovea_raw_size", c.fovea_raw_size), 0, 1024) & ~1);
