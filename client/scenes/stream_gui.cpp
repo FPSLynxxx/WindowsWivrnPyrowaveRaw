@@ -431,6 +431,9 @@ void scenes::stream::gui_settings(float)
 		case settings_page::streaming:
 			wivrn::gui::settings_streaming(ctx);
 			break;
+		case settings_page::pyrowave:
+			wivrn::gui::settings_pyrowave(ctx);
+			break;
 		case settings_page::post_processing:
 			wivrn::gui::settings_post_processing(ctx);
 			break;
@@ -1026,6 +1029,7 @@ void scenes::stream::draw_gui(XrTime predicted_display_time, XrDuration predicte
 			settings_item(ICON_FA_IMAGE, _cS("tab label", "Video"), settings_page::video);
 			settings_item(ICON_FA_VOLUME_HIGH, _cS("tab label", "Audio"), settings_page::audio);
 			settings_item(ICON_FA_TOWER_BROADCAST, _cS("tab label", "Streaming"), settings_page::streaming);
+			settings_item(ICON_FA_BOLT, _cS("tab label", "PyroWave"), settings_page::pyrowave);
 			settings_item(ICON_FA_WAND_MAGIC_SPARKLES, _cS("tab label", "Post-processing"), settings_page::post_processing);
 			settings_item(ICON_FA_KEYBOARD, _cS("tab label", "Devices"), settings_page::devices);
 			settings_item(ICON_FA_LOCATION_CROSSHAIRS, _cS("tab label", "Tracking"), settings_page::tracking);

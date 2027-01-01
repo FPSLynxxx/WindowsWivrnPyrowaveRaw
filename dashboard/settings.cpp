@@ -25,7 +25,9 @@
 #include "wivrn_server.h"
 #include <QList>
 #include <QObject>
+#include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <fcntl.h>
 #include <nlohmann/json.hpp>
 #include <qqmlintegration.h>
@@ -130,6 +132,11 @@ void Settings::emitAllChanged()
 	hidForwardingChanged();
 	portChanged();
 	hostnameChanged();
+	pyrowaveEnabledChanged();
+	pyrowaveFoveaRawSizeChanged();
+	pyrowaveFoveaFeatherChanged();
+	pyrowaveCpdNyquistChanged();
+	pyrowaveChromaCpdScaleChanged();
 }
 
 void Settings::load(const wivrn_server * server)
@@ -236,9 +243,12 @@ void Settings::set_encoder(const encoder_name & value)
 		case Vaapi:
 		case X264:
 		case Vulkan:
+		case PyroWave:
 			m_jsonSettings["encoder"] = encoder_from_id(value);
+			break;
 	}
 	encoderChanged();
+	pyrowaveEnabledChanged();
 	if (not can10bit())
 		set_tenbit(false);
 	if (old_codec != codec())
@@ -604,6 +614,219 @@ void Settings::restore_defaults()
 	m_jsonSettings.erase("port");
 	m_jsonSettings.erase("hostname");
 	emitAllChanged();
+}
+
+std::optional<std::string> Settings::pyrowave_option(const char * key) const
+{
+	try
+	{
+		auto it = m_jsonSettings.find("encoder");
+		if (it == m_jsonSettings.end())
+			return std::nullopt;
+		const nlohmann::json * item = &(*it);
+		if (item->is_array() and not item->empty())
+			item = &(*item->begin());
+		if (not item->is_object())
+			return std::nullopt;
+		auto opts = item->find("options");
+		if (opts == item->end() or not opts->is_object())
+			return std::nullopt;
+		auto val = opts->find(key);
+		if (val == opts->end())
+			return std::nullopt;
+		if (val->is_string())
+			return val->get<std::string>();
+		if (val->is_number())
+			return val->dump();
+	}
+	catch (...)
+	{
+	}
+	return std::nullopt;
+}
+
+void Settings::set_pyrowave_option(const char * key, const std::string & value)
+{
+	auto it = m_jsonSettings.find("encoder");
+	if (it == m_jsonSettings.end())
+	{
+		m_jsonSettings["encoder"] = nlohmann::json::object({
+		        {"encoder", encoder_from_id(encoder_name::PyroWave)},
+		        {"codec", codec_from_id(video_codec::PyroWave)},
+		        {"options", nlohmann::json::object({{key, value}})},
+		});
+		encoderChanged();
+		codecChanged();
+		pyrowaveEnabledChanged();
+		simpleConfigChanged();
+		return;
+	}
+	if (it->is_string())
+	{
+		*it = nlohmann::json::object({
+		        {"encoder", *it},
+		        {"options", nlohmann::json::object({{key, value}})},
+		});
+	}
+	else if (it->is_object())
+	{
+		(*it)["options"][key] = value;
+	}
+	else if (it->is_array())
+	{
+		for (auto & item: *it)
+		{
+			if (item.is_string())
+			{
+				item = nlohmann::json::object({
+				        {"encoder", item},
+				        {"options", nlohmann::json::object({{key, value}})},
+				});
+			}
+			else if (item.is_object())
+			{
+				item["options"][key] = value;
+			}
+		}
+	}
+}
+
+bool Settings::pyrowaveEnabled() const
+{
+	return encoder() == encoder_name::PyroWave or codec() == video_codec::PyroWave;
+}
+
+void Settings::set_pyrowaveEnabled(const bool & value)
+{
+	if (value == pyrowaveEnabled())
+		return;
+	if (value)
+	{
+		auto it = m_jsonSettings.find("encoder");
+		if (it != m_jsonSettings.end() and it->is_object())
+		{
+			(*it)["encoder"] = encoder_from_id(encoder_name::PyroWave);
+			(*it)["codec"] = codec_from_id(video_codec::PyroWave);
+		}
+		else
+		{
+			m_jsonSettings["encoder"] = nlohmann::json::object({
+			        {"encoder", encoder_from_id(encoder_name::PyroWave)},
+			        {"codec", codec_from_id(video_codec::PyroWave)},
+			});
+		}
+	}
+	else
+	{
+		m_jsonSettings.erase("encoder");
+	}
+	encoderChanged();
+	codecChanged();
+	pyrowaveEnabledChanged();
+	simpleConfigChanged();
+}
+
+int Settings::pyrowaveFoveaRawSize() const
+{
+	if (auto v = pyrowave_option("fovea_raw_size"))
+	{
+		try { return std::clamp(std::stoi(*v), 0, 1024) & ~1; } catch (...) {}
+	}
+	return 384;
+}
+
+void Settings::set_pyrowaveFoveaRawSize(const int & value)
+{
+	const int clamped = std::clamp(value, 0, 1024) & ~1;
+	if (clamped == pyrowaveFoveaRawSize())
+		return;
+	set_pyrowave_option("fovea_raw_size", std::to_string(clamped));
+	pyrowaveFoveaRawSizeChanged();
+}
+
+int Settings::pyrowaveFoveaFeather() const
+{
+	if (auto v = pyrowave_option("fovea_feather"))
+	{
+		try { return std::clamp(std::stoi(*v), 0, 64); } catch (...) {}
+	}
+	return 16;
+}
+
+void Settings::set_pyrowaveFoveaFeather(const int & value)
+{
+	const int clamped = std::clamp(value, 0, 64);
+	if (clamped == pyrowaveFoveaFeather())
+		return;
+	set_pyrowave_option("fovea_feather", std::to_string(clamped));
+	pyrowaveFoveaFeatherChanged();
+}
+
+double Settings::pyrowaveCpdNyquist() const
+{
+	if (auto v = pyrowave_option("cpd_nyquist"))
+	{
+		try { return std::clamp(std::stod(*v), 4.0, 64.0); } catch (...) {}
+	}
+	return 22.0;
+}
+
+void Settings::set_pyrowaveCpdNyquist(const double & value)
+{
+	const double clamped = std::clamp(value, 4.0, 64.0);
+	if (std::abs(clamped - pyrowaveCpdNyquist()) < 1e-3)
+		return;
+	set_pyrowave_option("cpd_nyquist", QString::number(clamped, 'f', 2).toStdString());
+	pyrowaveCpdNyquistChanged();
+}
+
+double Settings::pyrowaveChromaCpdScale() const
+{
+	if (auto v = pyrowave_option("chroma_cpd_scale"))
+	{
+		try { return std::clamp(std::stod(*v), 0.5, 4.0); } catch (...) {}
+	}
+	return 1.25;
+}
+
+void Settings::set_pyrowaveChromaCpdScale(const double & value)
+{
+	const double clamped = std::clamp(value, 0.5, 4.0);
+	if (std::abs(clamped - pyrowaveChromaCpdScale()) < 1e-3)
+		return;
+	set_pyrowave_option("chroma_cpd_scale", QString::number(clamped, 'f', 2).toStdString());
+	pyrowaveChromaCpdScaleChanged();
+}
+
+void Settings::reset_pyrowave_defaults()
+{
+	if (auto it = m_jsonSettings.find("encoder"); it != m_jsonSettings.end())
+	{
+		auto erase_opts = [](nlohmann::json & obj) {
+			if (not obj.is_object())
+				return;
+			if (auto opts = obj.find("options"); opts != obj.end() and opts->is_object())
+			{
+				opts->erase("fovea_raw_size");
+				opts->erase("fovea_feather");
+				opts->erase("cpd_nyquist");
+				opts->erase("chroma_cpd_scale");
+				if (opts->empty())
+					obj.erase("options");
+			}
+		};
+		if (it->is_object())
+			erase_opts(*it);
+		else if (it->is_array())
+		{
+			for (auto & item: *it)
+				erase_opts(item);
+		}
+	}
+	pyrowaveFoveaRawSizeChanged();
+	pyrowaveFoveaFeatherChanged();
+	pyrowaveCpdNyquistChanged();
+	pyrowaveChromaCpdScaleChanged();
 }
 
 bool Settings::flatpak() const

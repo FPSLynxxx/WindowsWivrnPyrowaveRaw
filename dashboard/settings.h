@@ -24,7 +24,9 @@
 #include <QPointF>
 #include <QSizeF>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <qqmlintegration.h>
+#include <string>
 
 #define SETTER_GETTER_NOTIFY(type, prop_name)     \
 public:                                           \
@@ -88,6 +90,12 @@ public:
 	Q_PROPERTY(bool debug_gui_supported READ debug_gui CONSTANT)
 	Q_PROPERTY(bool steamvr_lh_supported READ steamvr_lh CONSTANT)
 
+	Q_PROPERTY(bool pyrowaveEnabled READ pyrowaveEnabled WRITE set_pyrowaveEnabled NOTIFY pyrowaveEnabledChanged)
+	Q_PROPERTY(int pyrowaveFoveaRawSize READ pyrowaveFoveaRawSize WRITE set_pyrowaveFoveaRawSize NOTIFY pyrowaveFoveaRawSizeChanged)
+	Q_PROPERTY(int pyrowaveFoveaFeather READ pyrowaveFoveaFeather WRITE set_pyrowaveFoveaFeather NOTIFY pyrowaveFoveaFeatherChanged)
+	Q_PROPERTY(double pyrowaveCpdNyquist READ pyrowaveCpdNyquist WRITE set_pyrowaveCpdNyquist NOTIFY pyrowaveCpdNyquistChanged)
+	Q_PROPERTY(double pyrowaveChromaCpdScale READ pyrowaveChromaCpdScale WRITE set_pyrowaveChromaCpdScale NOTIFY pyrowaveChromaCpdScaleChanged)
+
 	SETTER_GETTER_NOTIFY(bool, simpleConfig)
 	SETTER_GETTER_NOTIFY(encoder_name, encoder)
 	SETTER_GETTER_NOTIFY(video_codec, codec)
@@ -103,10 +111,17 @@ public:
 	SETTER_GETTER_NOTIFY(int, port)
 	SETTER_GETTER_NOTIFY(QString, hostname)
 	SETTER_GETTER_NOTIFY(QString, openvr)
+	SETTER_GETTER_NOTIFY(bool, pyrowaveEnabled)
+	SETTER_GETTER_NOTIFY(int, pyrowaveFoveaRawSize)
+	SETTER_GETTER_NOTIFY(int, pyrowaveFoveaFeather)
+	SETTER_GETTER_NOTIFY(double, pyrowaveCpdNyquist)
+	SETTER_GETTER_NOTIFY(double, pyrowaveChromaCpdScale)
 private:
 	nlohmann::json m_jsonSettings = nlohmann::json::object();
 	nlohmann::json m_originalSettings;
 	void emitAllChanged();
+	std::optional<std::string> pyrowave_option(const char * key) const;
+	void set_pyrowave_option(const char * key, const std::string & value);
 
 public:
 	Settings(QObject * parent = nullptr) :
@@ -115,6 +130,7 @@ public:
 	Q_INVOKABLE void load(const wivrn_server * server);
 	Q_INVOKABLE void save(wivrn_server * server);
 	Q_INVOKABLE void restore_defaults();
+	Q_INVOKABLE void reset_pyrowave_defaults();
 
 	QList<video_codec> allowedCodecs() const;
 	bool can10bit() const;

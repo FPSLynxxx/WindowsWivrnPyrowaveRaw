@@ -58,6 +58,7 @@ struct settings_context
 
 void settings_video(const settings_context &);
 void settings_streaming(const settings_context &);
+void settings_pyrowave(const settings_context &);
 void settings_post_processing(const settings_context &);
 void settings_audio(const settings_context &);
 void settings_devices(const settings_context &);

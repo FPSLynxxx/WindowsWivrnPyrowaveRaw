@@ -356,13 +356,17 @@ void settings_streaming(const settings_context & ctx)
 
 	std::vector<wivrn::video_codec> codecs;
 	for (auto capability: wivrn::decoder::supported_codecs())
-		if (capability.codec != wivrn::raw)
+		if (capability.codec != wivrn::raw and capability.codec != wivrn::pyrowave)
 			codecs.push_back(capability.codec);
+
+	const bool pyrowave_active = config.codec == wivrn::pyrowave;
 
 	list.push_back({
 	        .id = "##codec",
 	        .label = _C("setting name", "Video codec"),
-	        .description = _("How video is compressed before it is sent to the headset."),
+	        .description = pyrowave_active
+	                               ? _("PyroWave is enabled. Configure it in the PyroWave submenu.")
+	                               : _("How video is compressed before it is sent to the headset."),
 	        .ui = ui_kind::combo,
 	        .get_int = [&config, codecs] { return config.codec ? index(codecs, *config.codec).value_or(-1) + 1 : 0; },
 	        .set_int = [&config, codecs](int v) {
@@ -376,8 +380,8 @@ void settings_streaming(const settings_context & ctx)
 		        return opts; },
 	        .title = _C("setting name", "Video codec"),
 	        .default_int = default_config.codec ? index(codecs, *default_config.codec).value_or(-1) + 1 : 0,
-	        .enabled = [&ctx] { return not ctx.in_game; },
-	        .disabled_tooltip = disconnect_tip,
+	        .enabled = [&ctx, pyrowave_active] { return not ctx.in_game and not pyrowave_active; },
+	        .disabled_tooltip = pyrowave_active ? _("Disable PyroWave in the PyroWave submenu to change the standard codec.") : disconnect_tip,
 	});
 
 	if (config.codec && wivrn::decoder::supports_10bit(*config.codec))
@@ -972,6 +976,137 @@ void settings_theme(const settings_context & ctx)
 	}
 
 	ImGui::PopStyleVar(); // ImGuiStyleVar_ItemSpacing
+}
+
+void settings_pyrowave(const settings_context & ctx)
+{
+	auto & config = ctx.config;
+	const auto & default_config = ctx.default_config;
+	const std::string disconnect_tip = _("Disconnect to change this setting");
+
+	std::vector<setting> list;
+
+	const bool pyrowave_supported = std::ranges::any_of(
+	        wivrn::decoder::supported_codecs(),
+	        [](const auto & cap) { return cap.codec == wivrn::pyrowave; });
+	const bool pyrowave_on = config.codec == wivrn::pyrowave;
+
+	list.push_back({
+	        .id = "##pyrowave_enable",
+	        .label = _C("setting name", "Enable PyroWave"),
+	        .description = _("Use the ultra-low-latency Vulkan wavelet codec with an uncompressed RAW fovea patch."),
+	        .ui = ui_kind::toggle,
+	        .get_bool = [&config] { return config.codec == wivrn::pyrowave; },
+	        .set_bool = [&config](bool v) {
+		        config.codec = v ? std::optional(wivrn::pyrowave) : std::nullopt;
+		        config.save(); },
+	        .default_bool = false,
+	        .enabled = [&ctx, pyrowave_supported] { return not ctx.in_game and pyrowave_supported; },
+	        .disabled_tooltip = pyrowave_supported ? disconnect_tip : _("PyroWave was not enabled in this build."),
+	});
+
+	list.push_back({
+	        .id = "##pyrowave_tenbit",
+	        .label = _C("setting name", "10-bit color (P010)"),
+	        .description = _("Higher color precision for both peripheral wavelet and RAW fovea streams."),
+	        .ui = ui_kind::toggle,
+	        .get_bool = [&config] { return config.bit_depth == 10; },
+	        .set_bool = [&config](bool v) {
+		        config.bit_depth = v ? 10 : 8;
+		        config.save(); },
+	        .default_bool = default_config.bit_depth == 10,
+	        .enabled = [&ctx, pyrowave_on] { return not ctx.in_game and pyrowave_on; },
+	        .disabled_tooltip = pyrowave_on ? disconnect_tip : _("Enable PyroWave first."),
+	});
+
+	list.push_back({
+	        .id = "##pyrowave_fovea_size",
+	        .label = _C("setting name", "RAW fovea size"),
+	        .description = _("Uncompressed bit-exact fovea patch per eye (0 disables RAW fovea for pure wavelet)."),
+	        .ui = ui_kind::slider,
+	        .get_int = [&config] { return int(config.pyrowave_fovea_raw_size / 32); },
+	        .set_int = [&config](int v) {
+		        config.pyrowave_fovea_raw_size = uint16_t(std::clamp(v, 0, 32) * 32);
+		        config.save(); },
+	        .v_min = 0,
+	        .v_max = 32,
+	        .fmt = config.pyrowave_fovea_raw_size == 0
+	                       ? _("Off")
+	                       : fmt::format("{}x{} px", config.pyrowave_fovea_raw_size, config.pyrowave_fovea_raw_size),
+	        .default_int = int(default_config.pyrowave_fovea_raw_size / 32),
+	        .enabled = [&ctx, pyrowave_on] { return not ctx.in_game and pyrowave_on; },
+	        .disabled_tooltip = pyrowave_on ? disconnect_tip : _("Enable PyroWave first."),
+	});
+
+	list.push_back({
+	        .id = "##pyrowave_fovea_feather",
+	        .label = _C("setting name", "RAW fovea feather"),
+	        .description = _("C1 cosine feather border blending the RAW fovea into the PyroWave peripheral frame."),
+	        .ui = ui_kind::slider,
+	        .get_int = [&config] { return int(config.pyrowave_fovea_feather); },
+	        .set_int = [&config](int v) {
+		        config.pyrowave_fovea_feather = uint16_t(std::clamp(v, 0, 64));
+		        config.save(); },
+	        .v_min = 0,
+	        .v_max = 64,
+	        .fmt = "%d px",
+	        .default_int = int(default_config.pyrowave_fovea_feather),
+	        .enabled = [&ctx, &config, pyrowave_on] { return not ctx.in_game and pyrowave_on and config.pyrowave_fovea_raw_size > 0; },
+	        .disabled_tooltip = pyrowave_on ? disconnect_tip : _("Enable PyroWave first."),
+	});
+
+	list.push_back({
+	        .id = "##pyrowave_cpd_nyquist",
+	        .label = _C("setting name", "CSF Nyquist"),
+	        .description = _("Perceptual Contrast Sensitivity Function angular density in cycles per degree (default 22)."),
+	        .ui = ui_kind::slider,
+	        .get_int = [&config] { return int(std::lround(config.pyrowave_cpd_nyquist)); },
+	        .set_int = [&config](int v) {
+		        config.pyrowave_cpd_nyquist = float(std::clamp(v, 4, 64));
+		        config.save(); },
+	        .v_min = 4,
+	        .v_max = 64,
+	        .fmt = "%d cpd",
+	        .default_int = int(std::lround(default_config.pyrowave_cpd_nyquist)),
+	        .enabled = [&ctx, pyrowave_on] { return not ctx.in_game and pyrowave_on; },
+	        .disabled_tooltip = pyrowave_on ? disconnect_tip : _("Enable PyroWave first."),
+	});
+
+	list.push_back({
+	        .id = "##pyrowave_chroma_cpd",
+	        .label = _C("setting name", "Chroma CSF scale"),
+	        .description = _("Chroma high-frequency roll-off multiplier for PyroWave quantization (default 125%)."),
+	        .ui = ui_kind::slider,
+	        .get_int = [&config] { return int(std::lround(config.pyrowave_chroma_cpd_scale * 100.0f)); },
+	        .set_int = [&config](int v) {
+		        config.pyrowave_chroma_cpd_scale = float(std::clamp(v, 50, 400)) / 100.0f;
+		        config.save(); },
+	        .v_min = 50,
+	        .v_max = 400,
+	        .fmt = "%d%%",
+	        .default_int = int(std::lround(default_config.pyrowave_chroma_cpd_scale * 100.0f)),
+	        .enabled = [&ctx, pyrowave_on] { return not ctx.in_game and pyrowave_on; },
+	        .disabled_tooltip = pyrowave_on ? disconnect_tip : _("Enable PyroWave first."),
+	});
+
+	list.push_back({
+	        .id = "##pyrowave_reset",
+	        .label = _C("setting name", "Reset PyroWave defaults"),
+	        .description = _("Restore RAW fovea size (384 px), feather (16 px), and CSF tuning to defaults."),
+	        .ui = ui_kind::button,
+	        .button_label = _C("button label", "Reset"),
+	        .on_click = [&config, &default_config] {
+		        config.pyrowave_fovea_raw_size = default_config.pyrowave_fovea_raw_size;
+		        config.pyrowave_fovea_feather = default_config.pyrowave_fovea_feather;
+		        config.pyrowave_cpd_nyquist = default_config.pyrowave_cpd_nyquist;
+		        config.pyrowave_chroma_cpd_scale = default_config.pyrowave_chroma_cpd_scale;
+		        config.save(); },
+	        .enabled = [&ctx] { return not ctx.in_game; },
+	        .disabled_tooltip = disconnect_tip,
+	});
+
+	ui::page_header(_cS("page header title", "PyroWave"), _cS("page header subtitle", "Wavelet peripheral codec and bit-exact RAW fovea."));
+	render_settings(ctx, "##pyrowave", list);
 }
 
 } // namespace wivrn::gui

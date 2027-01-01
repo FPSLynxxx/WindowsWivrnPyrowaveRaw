@@ -77,6 +77,12 @@ public:
 	uint32_t bitrate_bps = 50'000'000;
 	uint8_t bit_depth = 10;
 
+	// PyroWave Wavelet + Hybrid RAW Fovea custom settings
+	uint16_t pyrowave_fovea_raw_size = 384;
+	uint16_t pyrowave_fovea_feather = 16;
+	float pyrowave_cpd_nyquist = 22.0f;
+	float pyrowave_chroma_cpd_scale = 1.25f;
+
 	bool passthrough_enabled = false;
 	// XR_META_boundary_visibility, the boundary is always shown outside passthrough
 	bool passthrough_boundary_enabled = false;

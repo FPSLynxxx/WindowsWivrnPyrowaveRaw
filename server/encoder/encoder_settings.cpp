@@ -318,6 +318,15 @@ std::array<encoder_settings, 3> get_encoder_settings(wivrn::vk_bundle & bundle, 
 		dst.device = src.device;
 
 		std::tie(dst.encoder_name, dst.codec) = prober.select_encoder(src);
+#if WIVRN_USE_PYROWAVE
+		if (dst.codec == video_codec::pyrowave)
+		{
+			dst.options.try_emplace("fovea_raw_size", std::to_string(info.pyrowave.fovea_raw_size));
+			dst.options.try_emplace("fovea_feather", std::to_string(info.pyrowave.fovea_feather));
+			dst.options.try_emplace("cpd_nyquist", std::to_string(info.pyrowave.cpd_nyquist));
+			dst.options.try_emplace("chroma_cpd_scale", std::to_string(info.pyrowave.chroma_cpd_scale));
+		}
+#endif
 	}
 
 	auto width = align(info.stream_eye_width, 64);

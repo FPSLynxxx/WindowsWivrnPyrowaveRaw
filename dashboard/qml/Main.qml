@@ -448,6 +448,12 @@ Kirigami.ApplicationWindow {
                 enabled: root.server_started
             },
             Kirigami.Action {
+                text: i18n("PyroWave")
+                icon.name: "preferences-system-performance-symbolic"
+                onTriggered: root.pageStack.push(Qt.createComponent("PyroWavePage.qml").createObject())
+                enabled: root.server_started
+            },
+            Kirigami.Action {
                 text: i18n("About")
                 icon.name: "help-about"
                 onTriggered: root.pageStack.push(Qt.createComponent("About.qml").createObject())

@@ -183,6 +183,7 @@ private:
 		video,
 		audio,
 		streaming,
+		pyrowave,
 		post_processing,
 		devices,
 		tracking,

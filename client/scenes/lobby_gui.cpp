@@ -1190,6 +1190,10 @@ std::vector<std::pair<int, XrCompositionLayerQuad>> scenes::lobby::draw_gui(XrTi
 				gui_streaming();
 				break;
 
+			case tab::pyrowave:
+				gui_pyrowave();
+				break;
+
 			case tab::post_processing:
 				gui_post_processing();
 				break;
@@ -1257,6 +1261,8 @@ std::vector<std::pair<int, XrCompositionLayerQuad>> scenes::lobby::draw_gui(XrTi
 				current_tab = tab::audio;
 			if (wivrn::ui::nav_item(ICON_FA_TOWER_BROADCAST, _cS("tab label", "Streaming"), current_tab == tab::streaming))
 				current_tab = tab::streaming;
+			if (wivrn::ui::nav_item(ICON_FA_BOLT, _cS("tab label", "PyroWave"), current_tab == tab::pyrowave))
+				current_tab = tab::pyrowave;
 			if (wivrn::ui::nav_item(ICON_FA_WAND_MAGIC_SPARKLES, _cS("tab label", "Post-processing"), current_tab == tab::post_processing))
 				current_tab = tab::post_processing;
 			if (wivrn::ui::nav_item(ICON_FA_KEYBOARD, _cS("tab label", "Devices"), current_tab == tab::devices))

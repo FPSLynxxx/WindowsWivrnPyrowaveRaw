@@ -51,6 +51,11 @@ void scenes::lobby::gui_streaming()
 	wivrn::gui::settings_streaming(lobby_settings_context(instance, session, system, *imgui_ctx, server_hid_forwarding));
 }
 
+void scenes::lobby::gui_pyrowave()
+{
+	wivrn::gui::settings_pyrowave(lobby_settings_context(instance, session, system, *imgui_ctx, server_hid_forwarding));
+}
+
 void scenes::lobby::gui_post_processing()
 {
 	wivrn::gui::settings_post_processing(lobby_settings_context(instance, session, system, *imgui_ctx, server_hid_forwarding));

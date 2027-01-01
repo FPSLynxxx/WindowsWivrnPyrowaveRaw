@@ -363,6 +363,16 @@ struct headset_info_packet
 	uint32_t num_generic_trackers;
 	std::vector<video_codec_capability> supported_codecs; // from preferred to least preferred
 	std::optional<uint8_t> bit_depth;                     // explicit preference
+
+	struct pyrowave_options
+	{
+		uint16_t fovea_raw_size = 384;
+		uint16_t fovea_feather = 16;
+		float cpd_nyquist = 22.0f;
+		float chroma_cpd_scale = 1.25f;
+	};
+	pyrowave_options pyrowave{};
+
 	std::string system_name;
 
 	// Used for the application list

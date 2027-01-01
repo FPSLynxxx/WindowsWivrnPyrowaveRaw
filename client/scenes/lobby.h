@@ -126,6 +126,7 @@ class lobby : public scene_impl<lobby>
 		video,
 		audio,
 		streaming,
+		pyrowave,
 		post_processing,
 		devices,
 		tracking,
@@ -236,6 +237,7 @@ class lobby : public scene_impl<lobby>
 	void gui_new_server();
 	void gui_video();
 	void gui_streaming();
+	void gui_pyrowave();
 	void gui_audio();
 	void gui_devices();
 	void gui_tracking();
