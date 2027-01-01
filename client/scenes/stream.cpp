@@ -912,6 +912,10 @@ void scenes::stream::render(const XrFrameState & frame_state)
 		fov[i] = blit_handle->view_info.fov[i];
 		valid_fov[i] = true;
 		foveation[i] = blit_handle->view_info.foveation[i];
+		if (foveation[i].x.empty() && blit_handle->extent.width > 0)
+			foveation[i].x = {uint16_t(blit_handle->extent.width)};
+		if (foveation[i].y.empty() && blit_handle->extent.height > 0)
+			foveation[i].y = {uint16_t(blit_handle->extent.height)};
 		extents[i] = stream_defoveator::defoveated_size(foveation[i]);
 		max_width = std::max(max_width, extents[i].width);
 		max_height = std::max(max_height, extents[i].height);
@@ -919,6 +923,13 @@ void scenes::stream::render(const XrFrameState & frame_state)
 
 	if (max_width > 0 and max_height > 0)
 		ensure_swapchain(foveation_center.is_cropped(fov, valid_fov), max_width, max_height);
+
+	if (not swapchain)
+	{
+		session.begin_frame();
+		session.end_frame(frame_state.predictedDisplayTime, {});
+		return;
+	}
 
 	session.begin_frame();
 
@@ -1009,6 +1020,10 @@ void scenes::stream::render(const XrFrameState & frame_state)
 		if (i < view_count)
 		{
 			foveation[i] = blit_handle->view_info.foveation[i];
+			if (foveation[i].x.empty() && blit_handle->extent.width > 0)
+				foveation[i].x = {uint16_t(blit_handle->extent.width)};
+			if (foveation[i].y.empty() && blit_handle->extent.height > 0)
+				foveation[i].y = {uint16_t(blit_handle->extent.height)};
 			pose[i] = blit_handle->view_info.pose[i];
 			fov[i] = blit_handle->view_info.fov[i];
 			// colour image

@@ -694,6 +694,9 @@ bool WiVRnProtocolSession::send_video_frame(
 				vi.fov[e].angleRight = std::atan(pose.eye_tangents[e][1] > 0.1f ? pose.eye_tangents[e][1] : 1.0f);
 				vi.fov[e].angleUp = std::atan(pose.eye_tangents[e][2] > 0.1f ? pose.eye_tangents[e][2] : 1.0f);
 				vi.fov[e].angleDown = -std::atan(pose.eye_tangents[e][3] > 0.1f ? pose.eye_tangents[e][3] : 1.0f);
+				// Uniform 1:1 foveation grid (odd-length vector required by WiVRn stream_defoveator)
+				vi.foveation[e].x = {static_cast<uint16_t>(eye_width_)};
+				vi.foveation[e].y = {static_cast<uint16_t>(eye_height_)};
 			}
 			vi.alpha = false;
 			shard.view_info = vi;

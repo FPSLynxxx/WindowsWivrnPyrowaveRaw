@@ -64,16 +64,50 @@ import glob, os, struct, sys, zlib
 
 exe_path, start_dir = sys.argv[1], sys.argv[2]
 app_name = "WiVRn PyroWave VR"
+
+def parse_vdf(buf, pos=0):
+    tbl = []
+    n = len(buf)
+    while pos < n:
+        t = buf[pos]; pos += 1
+        if t == 0x08:
+            break
+        end = buf.index(0, pos)
+        key = buf[pos:end].decode("utf-8", "replace")
+        pos = end + 1
+        if t == 0x00:
+            val, pos = parse_vdf(buf, pos)
+            tbl.append((0x00, key, val))
+        elif t == 0x01:
+            vend = buf.index(0, pos)
+            val = buf[pos:vend].decode("utf-8", "replace")
+            pos = vend + 1
+            tbl.append((0x01, key, val))
+        elif t == 0x02:
+            val = struct.unpack_from("<I", buf, pos)[0]
+            pos += 4
+            tbl.append((0x02, key, val))
+        else:
+            raise ValueError(f"Unknown binary VDF type {t:#x} at {pos-1}")
+    return tbl, pos
+
+def dump_vdf(tbl):
+    out = bytearray()
+    for t, key, val in tbl:
+        kb = key.encode("utf-8") + b"\x00"
+        if t == 0x00:
+            out.append(0x00); out.extend(kb); out.extend(dump_vdf(val))
+        elif t == 0x01:
+            out.append(0x01); out.extend(kb); out.extend(val.encode("utf-8") + b"\x00")
+        elif t == 0x02:
+            out.append(0x02); out.extend(kb); out.extend(struct.pack("<I", val & 0xFFFFFFFF))
+    out.append(0x08)
+    return bytes(out)
+
 userdata_dirs = glob.glob(os.path.expanduser("~/.local/share/Steam/userdata/*/config")) + \
                 glob.glob(os.path.expanduser("~/.steam/steam/userdata/*/config"))
 seen = set()
 added = 0
-
-def kv_str(k, v):
-    return b"\x01" + k.encode() + b"\x00" + v.encode() + b"\x00"
-
-def kv_u32(k, v):
-    return b"\x02" + k.encode() + b"\x00" + struct.pack("<I", v & 0xFFFFFFFF)
 
 for cfg_dir in userdata_dirs:
     real = os.path.realpath(cfg_dir)
@@ -81,37 +115,59 @@ for cfg_dir in userdata_dirs:
         continue
     seen.add(real)
     vdf_path = os.path.join(real, "shortcuts.vdf")
-    data = open(vdf_path, "rb").read() if os.path.exists(vdf_path) else b"\x00shortcuts\x00\x08\x08"
-    if app_name.encode() in data or exe_path.encode() in data:
-        continue
-    # Find next numeric shortcut index
-    idx = 0
-    while (b"\x00" + str(idx).encode() + b"\x00") in data:
-        idx += 1
-    appid = (zlib.crc32((exe_path + app_name).encode()) | 0x80000000) & 0xFFFFFFFF
-    entry = (
-        b"\x00" + str(idx).encode() + b"\x00" +
-        kv_u32("appid", appid) +
-        kv_str("AppName", app_name) +
-        kv_str("Exe", f'"{exe_path}"') +
-        kv_str("StartDir", f'"{start_dir}"') +
-        kv_str("icon", "") +
-        kv_str("ShortcutPath", "") +
-        kv_str("LaunchOptions", "") +
-        kv_u32("IsHidden", 0) +
-        kv_u32("AllowDesktopConfig", 1) +
-        kv_u32("AllowOverlay", 1) +
-        kv_u32("OpenVR", 1) +
-        kv_u32("Devkit", 0) +
-        b"\x00tags\x00\x08" +
-        b"\x08"
-    )
-    if data.endswith(b"\x08\x08"):
-        new_data = data[:-2] + entry + b"\x08\x08"
+    if os.path.exists(vdf_path) and os.path.getsize(vdf_path) > 0:
+        root, _ = parse_vdf(open(vdf_path, "rb").read())
     else:
-        new_data = b"\x00shortcuts\x00" + entry + b"\x08\x08"
+        root = [(0x00, "shortcuts", [])]
+
+    sc_list = None
+    for t, k, v in root:
+        if t == 0x00 and k.lower() == "shortcuts":
+            sc_list = v
+            break
+    if sc_list is None:
+        sc_list = []
+        root.append((0x00, "shortcuts", sc_list))
+
+    # Skip if already present
+    already = False
+    max_idx = -1
+    for t, k, v in sc_list:
+        if k.isdigit():
+            max_idx = max(max_idx, int(k))
+        if t == 0x00:
+            for ft, fk, fv in v:
+                if ft == 0x01 and fk.lower() == "appname" and fv == app_name:
+                    already = True
+    if already:
+        continue
+
+    appid = (zlib.crc32((exe_path + app_name).encode("utf-8")) | 0x80000000) & 0xFFFFFFFF
+    new_entry = [
+        (0x02, "appid", appid),
+        (0x01, "AppName", app_name),
+        (0x01, "Exe", f'"{exe_path}"'),
+        (0x01, "StartDir", f'"{start_dir}"'),
+        (0x01, "icon", ""),
+        (0x01, "ShortcutPath", ""),
+        (0x01, "LaunchOptions", ""),
+        (0x02, "IsHidden", 0),
+        (0x02, "AllowDesktopConfig", 1),
+        (0x02, "AllowOverlay", 1),
+        (0x02, "OpenVR", 1),
+        (0x02, "Devkit", 0),
+        (0x01, "DevkitGameID", ""),
+        (0x02, "DevkitOverrideAppID", 0),
+        (0x02, "LastPlayTime", 0),
+        (0x01, "FlatpakAppID", ""),
+        (0x00, "tags", []),
+    ]
+    sc_list.append((0x00, str(max_idx + 1), new_entry))
+    blob = dump_vdf(root)
+    # Round-trip verify before overwriting shortcuts.vdf
+    parse_vdf(blob)
     with open(vdf_path, "wb") as f:
-        f.write(new_data)
+        f.write(blob)
     added += 1
 
 if added:
