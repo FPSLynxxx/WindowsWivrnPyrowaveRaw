@@ -14,29 +14,56 @@ struct ContentView: View {
     @Environment(\.dismissImmersiveSpace) private var dismissImmersiveSpace
 
     var body: some View {
-        VStack(spacing: 18) {
-            headerSection
-            configCard
-            actionSection
-            if !logger.lines.isEmpty {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(Array(logger.lines.enumerated()), id: \.offset) { _, line in
-                            Text(line)
-                                .font(.caption2.monospaced())
-                                .foregroundStyle(Color.secondary)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                        }
+        Group {
+            if isImmersiveOpen {
+                // Compact floating exit pill so the launcher window never blocks the center 384x384 RAW fovea
+                HStack(spacing: 14) {
+                    Circle()
+                        .fill(client.isConnected ? Color.green : Color.orange)
+                        .frame(width: 10, height: 10)
+                    Text(String(format: "%.0f fps • %.0f Mbps", client.rxFps, client.rxMbps))
+                        .font(.caption.monospacedDigit())
+                    Button {
+                        Task { await toggleStream() }
+                    } label: {
+                        Label("Exit VR", systemImage: "xmark.circle.fill")
+                            .font(.subheadline.bold())
+                            .frame(minHeight: 44)
                     }
-                    .padding(10)
+                    .buttonStyle(.borderedProminent)
+                    .buttonBorderShape(.capsule)
+                    .hoverEffect(.highlight)
+                    .tint(Color.red)
                 }
-                .frame(height: 120)
-                .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .padding(.horizontal, 18)
+                .padding(.vertical, 10)
+                .glassBackgroundEffect(in: Capsule())
+            } else {
+                VStack(spacing: 18) {
+                    headerSection
+                    configCard
+                    actionSection
+                    if !logger.lines.isEmpty {
+                        ScrollView {
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(logger.lines.enumerated()), id: \.offset) { _, line in
+                                    Text(line)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(Color.secondary)
+                                        .frame(maxWidth: .infinity, alignment: .leading)
+                                }
+                            }
+                            .padding(10)
+                        }
+                        .frame(height: 120)
+                        .background(Color.black.opacity(0.28), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    }
+                }
+                .padding(32)
+                .frame(width: 560)
+                .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
             }
         }
-        .padding(32)
-        .frame(width: 560)
-        .glassBackgroundEffect(in: RoundedRectangle(cornerRadius: 28, style: .continuous))
     }
 
     private var headerSection: some View {

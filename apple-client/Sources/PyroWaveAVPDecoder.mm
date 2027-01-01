@@ -69,7 +69,7 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
                                                                                     height:_height
                                                                                  mipmapped:NO];
     yDesc.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
-    yDesc.storageMode = MTLStorageModePrivate;
+    yDesc.storageMode = MTLStorageModeShared;
     _periphY = [device newTextureWithDescriptor:yDesc];
 
     MTLTextureDescriptor *cDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
@@ -135,6 +135,8 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
 
     pyrowave_decoder_clear(_pwDecoder);
 
+    uint32_t pushOk = 0;
+    uint32_t pushErr = 0;
     size_t off = sizeof(uint32_t) * 2;
     for (uint32_t i = 0; i < pktCount; ++i) {
         if (off + sizeof(uint16_t) > wireSize) return NO;
@@ -142,8 +144,23 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
         std::memcpy(&psz, wire + off, sizeof(psz));
         off += sizeof(psz);
         if (off + psz > wireSize) return NO;
-        pyrowave_decoder_push_packet(_pwDecoder, wire + off, psz);
+        if (pyrowave_decoder_push_packet(_pwDecoder, wire + off, psz) == PYROWAVE_SUCCESS)
+            pushOk++;
+        else
+            pushErr++;
         off += psz;
+    }
+    _lastPushOk = pushOk;
+    _lastPushErr = pushErr;
+    _lastIsReady = pyrowave_decoder_decode_is_ready(_pwDecoder, true) ? YES : NO;
+
+    // Sample previous decoded peripheral Y center row (unified memory on M2)
+    uint8_t rowBuf[256] = {};
+    if (_periphY && _width >= 256) {
+        [_periphY getBytes:rowBuf bytesPerRow:256 fromRegion:MTLRegionMake2D(_width / 2 - 128, _height / 2, 256, 1) mipmapLevel:0];
+        uint32_t s = 0;
+        for (int i = 0; i < 256; ++i) s += rowBuf[i];
+        _lastPeriphAvgY = s / 256;
     }
 
     pyrowave_gpu_buffers bufs{};
