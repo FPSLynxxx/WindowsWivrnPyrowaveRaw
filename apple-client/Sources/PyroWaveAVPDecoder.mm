@@ -1,0 +1,196 @@
+#import "PyroWaveAVPDecoder.h"
+#include "pyrowave_metal.h"
+
+#include <cstring>
+
+static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
+
+@implementation PyroWaveAVPDecoder {
+    id<MTLDevice> _mtlDevice;
+    pyrowave_device _pwDevice;
+    pyrowave_decoder _pwDecoder;
+    uint32_t _foveaTexW;
+    uint32_t _foveaTexH;
+}
+
+- (nullable instancetype)initWithDevice:(id<MTLDevice>)device
+                                  width:(uint32_t)width
+                                 height:(uint32_t)height
+                                  error:(NSError * _Nullable * _Nullable)error {
+    self = [super init];
+    if (!self) return nil;
+
+    _mtlDevice = device;
+    _width = width & ~1u;
+    _height = height & ~1u;
+    _pwDevice = nullptr;
+    _pwDecoder = nullptr;
+    _foveaTexW = 0;
+    _foveaTexH = 0;
+
+    _lastFoveaRect = PyroWaveFoveaRect{0, 0, 0, 0, 0, _width, _height, 0};
+
+    pyrowave_device_create_info devInfo{};
+    devInfo.mtl_device = (__bridge void *)device;
+    pyrowave_result res = pyrowave_device_create(&devInfo, &_pwDevice);
+    if (res != PYROWAVE_SUCCESS || !_pwDevice) {
+        if (error) {
+            *error = [NSError errorWithDomain:@"PyroWaveAVP"
+                                         code:res
+                                     userInfo:@{NSLocalizedDescriptionKey:
+                                                    [NSString stringWithFormat:@"pyrowave_device_create failed: %s",
+                                                     pyrowave_result_to_string(res)]}];
+        }
+        return nil;
+    }
+
+    pyrowave_decoder_create_info decInfo{};
+    decInfo.device = _pwDevice;
+    decInfo.width = (int)_width;
+    decInfo.height = (int)_height;
+    decInfo.chroma = PYROWAVE_CHROMA_SUBSAMPLING_420;
+    res = pyrowave_decoder_create(&decInfo, &_pwDecoder);
+    if (res != PYROWAVE_SUCCESS || !_pwDecoder) {
+        pyrowave_device_destroy(_pwDevice);
+        _pwDevice = nullptr;
+        if (error) {
+            *error = [NSError errorWithDomain:@"PyroWaveAVP"
+                                         code:res
+                                     userInfo:@{NSLocalizedDescriptionKey:
+                                                    [NSString stringWithFormat:@"pyrowave_decoder_create failed: %s",
+                                                     pyrowave_result_to_string(res)]}];
+        }
+        return nil;
+    }
+
+    // Peripheral decode output planes (written by PyroWave Metal compute shaders, read by composite fragment shader)
+    MTLTextureDescriptor *yDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                     width:_width
+                                                                                    height:_height
+                                                                                 mipmapped:NO];
+    yDesc.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    yDesc.storageMode = MTLStorageModePrivate;
+    _periphY = [device newTextureWithDescriptor:yDesc];
+
+    MTLTextureDescriptor *cDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                     width:_width / 2
+                                                                                    height:_height / 2
+                                                                                 mipmapped:NO];
+    cDesc.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    cDesc.storageMode = MTLStorageModePrivate;
+    _periphCb = [device newTextureWithDescriptor:cDesc];
+    _periphCr = [device newTextureWithDescriptor:cDesc];
+
+    // Pre-allocate default 384x384 fovea textures (reallocated dynamically if fw/fh changes)
+    [self ensureFoveaTexturesWidth:384 height:384];
+    return self;
+}
+
+- (void)dealloc {
+    if (_pwDecoder) {
+        pyrowave_decoder_destroy(_pwDecoder);
+        _pwDecoder = nullptr;
+    }
+    if (_pwDevice) {
+        pyrowave_device_destroy(_pwDevice);
+        _pwDevice = nullptr;
+    }
+}
+
+- (void)ensureFoveaTexturesWidth:(uint32_t)fw height:(uint32_t)fh {
+    if (fw < 2 || fh < 2) return;
+    if (_foveaTexW == fw && _foveaTexH == fh && _foveaY && _foveaUV) return;
+
+    MTLTextureDescriptor *fyDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                      width:fw
+                                                                                     height:fh
+                                                                                  mipmapped:NO];
+    fyDesc.usage = MTLTextureUsageShaderRead;
+    fyDesc.storageMode = MTLStorageModeShared;
+    _foveaY = [_mtlDevice newTextureWithDescriptor:fyDesc];
+
+    MTLTextureDescriptor *fuvDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRG8Unorm
+                                                                                       width:fw / 2
+                                                                                      height:fh / 2
+                                                                                   mipmapped:NO];
+    fuvDesc.usage = MTLTextureUsageShaderRead;
+    fuvDesc.storageMode = MTLStorageModeShared;
+    _foveaUV = [_mtlDevice newTextureWithDescriptor:fuvDesc];
+
+    _foveaTexW = fw;
+    _foveaTexH = fh;
+}
+
+- (BOOL)decodeFrameData:(NSData *)frameData
+          commandBuffer:(id<MTLCommandBuffer>)commandBuffer {
+    const uint8_t *wire = (const uint8_t *)frameData.bytes;
+    const size_t wireSize = frameData.length;
+    if (!wire || wireSize < sizeof(uint32_t) * 2) return NO;
+
+    uint32_t magic = 0;
+    uint32_t pktCount = 0;
+    std::memcpy(&magic, wire, sizeof(magic));
+    std::memcpy(&pktCount, wire + sizeof(magic), sizeof(pktCount));
+    if (magic != kPyroWaveFrameMagic || pktCount == 0 || pktCount > 8192) return NO;
+
+    pyrowave_decoder_clear(_pwDecoder);
+
+    size_t off = sizeof(uint32_t) * 2;
+    for (uint32_t i = 0; i < pktCount; ++i) {
+        if (off + sizeof(uint16_t) > wireSize) return NO;
+        uint16_t psz = 0;
+        std::memcpy(&psz, wire + off, sizeof(psz));
+        off += sizeof(psz);
+        if (off + psz > wireSize) return NO;
+        pyrowave_decoder_push_packet(_pwDecoder, wire + off, psz);
+        off += psz;
+    }
+
+    pyrowave_gpu_buffers bufs{};
+    bufs.planes[0] = (__bridge void *)_periphY;
+    bufs.planes[1] = (__bridge void *)_periphCb;
+    bufs.planes[2] = (__bridge void *)_periphCr;
+
+    pyrowave_result res = pyrowave_decoder_decode_gpu_buffer(
+        _pwDecoder, (__bridge void *)commandBuffer, &bufs);
+    if (res != PYROWAVE_SUCCESS) return NO;
+
+    PyroWaveFoveaRect rect{0, 0, 0, 0, 0, _width, _height, 1};
+
+    if (off + sizeof(uint16_t) * 6 <= wireSize) {
+        uint16_t fhdr[6] = {};
+        std::memcpy(fhdr, wire + off, sizeof(fhdr));
+        off += sizeof(fhdr);
+
+        uint32_t fx = fhdr[0], fy = fhdr[1], fw = fhdr[2], fh = fhdr[3], feather = fhdr[4];
+        size_t foveaYBytes = size_t(fw) * fh;
+        size_t foveaUVBytes = foveaYBytes / 2;
+
+        if (fw >= 2 && fh >= 2 &&
+            fx + fw <= _width && fy + fh <= _height &&
+            off + foveaYBytes + foveaUVBytes <= wireSize) {
+            [self ensureFoveaTexturesWidth:fw height:fh];
+
+            [_foveaY replaceRegion:MTLRegionMake2D(0, 0, fw, fh)
+                       mipmapLevel:0
+                         withBytes:wire + off
+                       bytesPerRow:fw];
+
+            [_foveaUV replaceRegion:MTLRegionMake2D(0, 0, fw / 2, fh / 2)
+                        mipmapLevel:0
+                          withBytes:wire + off + foveaYBytes
+                        bytesPerRow:fw];
+
+            rect.fx = fx;
+            rect.fy = fy;
+            rect.fw = fw;
+            rect.fh = fh;
+            rect.feather = feather;
+        }
+    }
+
+    _lastFoveaRect = rect;
+    return YES;
+}
+
+@end

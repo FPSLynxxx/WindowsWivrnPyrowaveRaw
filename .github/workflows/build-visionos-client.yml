@@ -1,0 +1,73 @@
+name: Build Unsigned visionOS IPA
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - "apple-client/**"
+      - "external/pyrowave-vr/metal/**"
+      - ".github/workflows/build-visionos-client.yml"
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: "GitHub macOS Apple Silicon runner (visionOS requires arm64)"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-26
+
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+
+    steps:
+      - name: Checkout repository (SHA-256 compatible)
+        run: |
+          git clone --depth 1 --branch "${GITHUB_REF_NAME:-master}" \
+            "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" .
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Ensure visionOS SDK is available
+        run: |
+          xcodebuild -showsdks
+          if ! xcodebuild -showsdks | grep -q "xros"; then
+            echo "visionOS SDK not preinstalled; downloading..."
+            xcodebuild -downloadPlatform visionOS
+          fi
+
+      - name: Generate Xcode project
+        working-directory: apple-client
+        run: xcodegen generate
+
+      - name: Build unsigned visionOS app
+        working-directory: apple-client
+        run: |
+          xcodebuild \
+            -project WiVRnPyroWaveAVP.xcodeproj \
+            -scheme WiVRnPyroWaveAVP \
+            -sdk xros \
+            -destination 'generic/platform=visionOS' \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY=""
+
+      - name: Package unsigned .ipa
+        working-directory: apple-client
+        run: |
+          rm -rf Payload WiVRnPyroWaveAVP-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/Build/Products/Release-xros/WiVRnPyroWaveAVP.app Payload/
+          zip -r WiVRnPyroWaveAVP-unsigned.ipa Payload
+
+      - name: Upload unsigned .ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiVRnPyroWaveAVP-unsigned-ipa
+          path: apple-client/WiVRnPyroWaveAVP-unsigned.ipa
+          retention-days: 14
