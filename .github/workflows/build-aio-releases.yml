@@ -86,7 +86,7 @@ jobs:
           test -f dist-steamframe-arm64/share/wivrn/assets/ground.glb
 
           # Copy all shared libraries built inside build-client (libopenxr_loader.so*, libpyrowave-shared*.so*, etc.)
-          find build-client -name "*.so*" \( -type f -o -type l \) -exec cp -av {} dist-steamframe-arm64/lib/ \;
+          find build-client \( -name "*.so" -o -name "*.so.*" \) \( -type f -o -type l \) -exec cp -av {} dist-steamframe-arm64/lib/ \;
 
           # Hard guard: verify PyroWave library or symbols are present
           find dist-steamframe-arm64/lib -name "*pyrowave*.so*" | grep -q . || strings dist-steamframe-arm64/bin/wivrn | grep -q "pyrowave_decoder_decode"
@@ -129,8 +129,7 @@ jobs:
           cp external/pyrowave-vr/LICENSE dist-steamframe-arm64/LICENSE-PYROWAVE-MIT.txt
           chmod +x dist-steamframe-arm64/steamframe-aio.sh
           tar -czf WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz -C dist-steamframe-arm64 .
-          echo "=== Verified Tarball Contents ==="
-          tar -tzf WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz | head -n 40
+          ls -lh WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz
 
       - name: Upload Steam Frame ARM64 AIO Artifact
         uses: actions/upload-artifact@v4
