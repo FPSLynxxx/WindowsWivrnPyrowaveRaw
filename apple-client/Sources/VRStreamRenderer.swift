@@ -10,11 +10,12 @@ struct StreamLayerConfiguration: CompositorLayerConfiguration {
         configuration: inout LayerRenderer.Configuration
     ) {
         // Enable hardware foveation (VRR) so CompositorServices unlocks full native micro-OLED resolution (~3660x3200)
-        configuration.isFoveationEnabled = capabilities.isFoveationSupported
+        let useFoveation = capabilities.supportsFoveation
+        configuration.isFoveationEnabled = useFoveation
         configuration.colorFormat = .bgra8Unorm_srgb
         configuration.depthFormat = .depth32Float
 
-        let layouts = capabilities.supportedLayouts(options: [])
+        let layouts = capabilities.supportedLayouts(options: useFoveation ? [.foveationEnabled] : [])
         if layouts.contains(.dedicated) {
             configuration.layout = .dedicated
         } else if layouts.contains(.layered) {
