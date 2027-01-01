@@ -45,6 +45,8 @@ struct vert_pc
 	glm::ivec4 a_rect;
 	std::array<float, 4> scale;
 	std::array<float, 4> bias;
+	std::array<float, 4> warp_params;
+	std::array<float, 4> fovea_rect;
 };
 
 void stream_defoveator::ensure_vertices(size_t num_vertices)
@@ -428,6 +430,8 @@ void stream_defoveator::defoveate(vk::raii::CommandBuffer & command_buffer,
 		                             input.rect_a.extent.height),
 		        .scale = scale,
 		        .bias = bias,
+		        .warp_params = input.warp_params,
+		        .fovea_rect = input.fovea_rect,
 		};
 
 		device.updateDescriptorSets(descriptor_writes, {});

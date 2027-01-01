@@ -22,6 +22,7 @@
 
 #include "wivrn_config.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <span>
@@ -48,6 +49,8 @@ public:
 		vk::ImageLayout & current_layout;
 		vk::Semaphore semaphore = nullptr;
 		uint64_t * semaphore_val = nullptr;
+		std::array<float, 4> warp_params{0.5f, 0.5f, 0.0f, 0.0f}; // cx, cy, k (0 = disabled), reserved
+		std::array<float, 4> fovea_rect{0.0f, 0.0f, 0.0f, 0.0f};  // min_u, min_v, max_u, max_v
 #if WIVRN_USE_V4L2
 		// DMA-buf images from V4L2 require queue-family ownership
 		// transfers between Vulkan and external engine

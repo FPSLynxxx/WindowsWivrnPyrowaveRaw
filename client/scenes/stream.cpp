@@ -1034,6 +1034,8 @@ void scenes::stream::render(const XrFrameState & frame_state)
 			                .extent = blit_handle->extent,
 			        },
 			        .layout_rgb = blit_handle->current_layout,
+			        .warp_params = blit_handle->warp_params,
+			        .fovea_rect = blit_handle->fovea_rect,
 			};
 		}
 		else

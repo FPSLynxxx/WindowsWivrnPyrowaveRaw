@@ -70,6 +70,8 @@ public:
 		vk::Sampler sampler_a;
 		vk::Rect2D rect_a;
 		vk::ImageLayout layout_a;
+		std::array<float, 4> warp_params{0.5f, 0.5f, 0.0f, 0.0f};
+		std::array<float, 4> fovea_rect{0.0f, 0.0f, 0.0f, 0.0f};
 	};
 
 	stream_defoveator(

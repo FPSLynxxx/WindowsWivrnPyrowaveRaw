@@ -282,12 +282,24 @@ pyrowave_decoder::pyrowave_decoder(
 		                .get());
 	}
 
-	spdlog::info("PyroWave VR decoder initialized for stream {} ({}x{}, {}-bit, fragment_path={})",
+	spdlog::info("PyroWave VR decoder initialized for stream {} ({}x{}, {}-bit, fragment_path={}, async_worker=true, gpu_unwarp=true)",
 	             stream_index, extent.width, extent.height, bit_depth, use_fragment);
+	decode_thread = std::thread(&pyrowave_decoder::decode_worker_loop, this);
 }
 
 pyrowave_decoder::~pyrowave_decoder()
 {
+	{
+		std::lock_guard<std::mutex> lk(queue_mtx);
+		stop_thread = true;
+		pending.reset();
+	}
+	queue_cv.notify_all();
+	if (decode_thread.joinable())
+		decode_thread.join();
+
+	(void)device.waitForFences(*fence, true, 1'000'000'000);
+
 	if (pw_decoder)
 	{
 		pyrowave_decoder_destroy(pw_decoder);
@@ -318,53 +330,95 @@ void pyrowave_decoder::frame_completed(
         const to_headset::video_stream_data_shard::view_info_t & view_info)
 {
 	if (frame_bytes.size() < sizeof(uint32_t) * 2)
+	{
+		frame_bytes.clear();
+		return;
+	}
+
+	bool dropped_prev = false;
+	{
+		std::lock_guard<std::mutex> lk(queue_mtx);
+		if (pending.has_value())
+			dropped_prev = true;
+		pending.emplace(pending_frame{
+		        .bytes = std::move(frame_bytes),
+		        .feedback = feedback,
+		        .view_info = view_info,
+		});
+		frame_bytes.clear();
+	}
+	if (dropped_prev)
+	{
+		std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
+		g_pw_stats.frames_dropped++;
+	}
+	queue_cv.notify_one();
+}
+
+void pyrowave_decoder::decode_worker_loop()
+{
+	while (true)
+	{
+		pending_frame job;
+		{
+			std::unique_lock<std::mutex> lk(queue_mtx);
+			queue_cv.wait(lk, [&] { return stop_thread || pending.has_value(); });
+			if (stop_thread)
+				return;
+			job = std::move(*pending);
+			pending.reset();
+		}
+		decode_and_submit(std::move(job));
+	}
+}
+
+void pyrowave_decoder::decode_and_submit(pending_frame && job)
+{
+	auto & bytes = job.bytes;
+	const size_t total_frame_bytes = bytes.size();
+	if (total_frame_bytes < sizeof(uint32_t) * 2)
 		return;
 
 	uint32_t magic = 0;
 	uint32_t pkt_count = 0;
 	size_t offset = 0;
-	std::memcpy(&magic, frame_bytes.data(), sizeof(magic));
+	std::memcpy(&magic, bytes.data(), sizeof(magic));
 	offset += sizeof(magic);
 	if (magic == PYROWAVE_FRAME_MAGIC_V3)
 	{
-		if (frame_bytes.size() < sizeof(uint32_t) * 2 + sizeof(uint16_t) * 2)
-		{
-			frame_bytes.clear();
+		if (bytes.size() < sizeof(uint32_t) * 2 + sizeof(uint16_t) * 2)
 			return;
-		}
 		offset += sizeof(uint16_t) * 2; // u16 width, u16 height
-		std::memcpy(&pkt_count, frame_bytes.data() + offset, sizeof(pkt_count));
+		std::memcpy(&pkt_count, bytes.data() + offset, sizeof(pkt_count));
 		offset += sizeof(pkt_count);
 	}
 	else if (magic == PYROWAVE_FRAME_MAGIC)
 	{
-		std::memcpy(&pkt_count, frame_bytes.data() + offset, sizeof(pkt_count));
+		std::memcpy(&pkt_count, bytes.data() + offset, sizeof(pkt_count));
 		offset += sizeof(pkt_count);
 	}
 	else
 	{
 		spdlog::warn("Invalid PyroWave frame header on stream {}", stream_index);
-		frame_bytes.clear();
 		return;
 	}
 	if (pkt_count == 0)
 	{
 		spdlog::warn("Invalid PyroWave packet count on stream {}", stream_index);
-		frame_bytes.clear();
 		return;
 	}
 
 	pyrowave_decoder_clear(pw_decoder);
 
 	uint32_t pushed = 0;
-	for (uint32_t i = 0; i < pkt_count && offset + sizeof(uint16_t) <= frame_bytes.size(); ++i)
+	for (uint32_t i = 0; i < pkt_count && offset + sizeof(uint16_t) <= bytes.size(); ++i)
 	{
 		uint16_t psz = 0;
-		std::memcpy(&psz, frame_bytes.data() + offset, sizeof(psz));
+		std::memcpy(&psz, bytes.data() + offset, sizeof(psz));
 		offset += sizeof(psz);
-		if (offset + psz > frame_bytes.size())
+		if (offset + psz > bytes.size())
 			break;
-		if (pyrowave_decoder_push_packet(pw_decoder, frame_bytes.data() + offset, psz) == PYROWAVE_SUCCESS)
+		if (pyrowave_decoder_push_packet(pw_decoder, bytes.data() + offset, psz) == PYROWAVE_SUCCESS)
 			++pushed;
 		offset += psz;
 	}
@@ -373,10 +427,10 @@ void pyrowave_decoder::frame_completed(
 	uint16_t fx = 0, fy = 0, fw = 0, fh = 0, feather = 0, fflags = 0;
 	size_t fovea_data_offset = 0;
 	size_t raw_fovea_bytes = 0;
-	if (offset + sizeof(uint16_t) * 6 <= frame_bytes.size())
+	if (offset + sizeof(uint16_t) * 6 <= bytes.size())
 	{
 		uint16_t fhdr[6]{};
-		std::memcpy(fhdr, frame_bytes.data() + offset, sizeof(fhdr));
+		std::memcpy(fhdr, bytes.data() + offset, sizeof(fhdr));
 		offset += sizeof(fhdr);
 		const bool is_rgb444 = (fhdr[5] & PYROWAVE_FLAG_FOVEA_RGB444) != 0;
 		const size_t bps = (bit_depth == 10) ? 2 : 1;
@@ -386,7 +440,7 @@ void pyrowave_decoder::frame_completed(
 		if (fhdr[2] > 0 && fhdr[3] > 0 &&
 		    size_t(fhdr[0]) + fhdr[2] <= extent.width &&
 		    size_t(fhdr[1]) + fhdr[3] <= extent.height &&
-		    offset + expected_raw <= frame_bytes.size())
+		    offset + expected_raw <= bytes.size())
 		{
 			fx = fhdr[0];
 			fy = fhdr[1];
@@ -401,11 +455,8 @@ void pyrowave_decoder::frame_completed(
 
 	if (pushed == 0)
 	{
-		{
-			std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
-			g_pw_stats.frames_dropped++;
-		}
-		frame_bytes.clear();
+		std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
+		g_pw_stats.frames_dropped++;
 		return;
 	}
 
@@ -416,7 +467,6 @@ void pyrowave_decoder::frame_completed(
 			std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
 			g_pw_stats.frames_dropped++;
 		}
-		frame_bytes.clear();
 		spdlog::warn("No image available in PyroWave pool, discarding frame");
 		return;
 	}
@@ -451,15 +501,23 @@ void pyrowave_decoder::frame_completed(
 		if (pyrowave_decoder_decode_cpu_buffer_synchronous(pw_decoder, &cpu_buf) != PYROWAVE_SUCCESS)
 		{
 			item->free = true;
-			frame_bytes.clear();
 			spdlog::warn("pyrowave_decoder_decode_cpu_buffer_synchronous (8-bit) failed");
 			return;
 		}
 
 		if (stream_index < 2)
 		{
-			// Optional inverse non-linear parafoveal warp (fflags & PYROWAVE_FLAG_FOVEA_WARP)
-			if ((fflags & PYROWAVE_FLAG_FOVEA_WARP) != 0 && fw > 0 && fh > 0)
+			// Fast linear chroma interleave; full-frame parafoveal unwarp runs on Adreno GPU in reprojection.glsl!
+			uint8_t * dst_cbcr = dst_mapped + y_count;
+			for (size_t i = 0; i < c_count; ++i)
+			{
+				dst_cbcr[2 * i] = scratch_cb_8[i];
+				dst_cbcr[2 * i + 1] = scratch_cr_8[i];
+			}
+
+			// When warped, pre-unwarp ONLY the small fw*fh fovea patch (~36 KB, <0.05 ms) so the
+			// cosine-feathered border blends seamlessly against the GPU-unwarped peripheral outside it.
+			if ((fflags & PYROWAVE_FLAG_FOVEA_WARP) != 0 && fw > 0 && fh > 0 && feather > 0)
 			{
 				const uint32_t W = extent.width;
 				const uint32_t H = extent.height;
@@ -467,48 +525,43 @@ void pyrowave_decoder::frame_completed(
 				const float gc_y = (float(fy) + float(fh) * 0.5f) / float(H);
 				constexpr float kWarp = 0.85f;
 
-				scratch_unwarp_y.resize(y_count);
-				std::memcpy(scratch_unwarp_y.data(), dst_mapped, y_count);
-				scratch_unwarp_cb = scratch_cb_8;
-				scratch_unwarp_cr = scratch_cr_8;
+				std::vector<uint32_t> mx(fw), my(fh);
+				for (uint16_t c = 0; c < fw; ++c)
+					mx[c] = std::min<uint32_t>(W - 1, static_cast<uint32_t>(warp_axis_1d((float(fx + c) + 0.5f) / float(W), gc_x, kWarp) * float(W)));
+				for (uint16_t r = 0; r < fh; ++r)
+					my[r] = std::min<uint32_t>(H - 1, static_cast<uint32_t>(warp_axis_1d((float(fy + r) + 0.5f) / float(H), gc_y, kWarp) * float(H)));
 
-				std::vector<uint32_t> map_x(W), map_y(H);
-				for (uint32_t x = 0; x < W; ++x)
-					map_x[x] = std::min<uint32_t>(W - 1, static_cast<uint32_t>(warp_axis_1d((float(x) + 0.5f) / float(W), gc_x, kWarp) * float(W)));
-				for (uint32_t y = 0; y < H; ++y)
-					map_y[y] = std::min<uint32_t>(H - 1, static_cast<uint32_t>(warp_axis_1d((float(y) + 0.5f) / float(H), gc_y, kWarp) * float(H)));
-
-				for (uint32_t y = 0; y < H; ++y)
+				scratch_unwarp_y.resize(size_t(fw) * fh);
+				for (uint16_t r = 0; r < fh; ++r)
 				{
-					const uint8_t * srow = scratch_unwarp_y.data() + size_t(map_y[y]) * W;
-					uint8_t * drow = dst_mapped + size_t(y) * W;
-					for (uint32_t x = 0; x < W; ++x)
-						drow[x] = srow[map_x[x]];
+					const uint8_t * srow = dst_mapped + size_t(my[r]) * W;
+					uint8_t * drow = scratch_unwarp_y.data() + size_t(r) * fw;
+					for (uint16_t c = 0; c < fw; ++c)
+						drow[c] = srow[mx[c]];
 				}
-				const uint32_t CW = W / 2, CH = H / 2;
-				uint8_t * dst_cbcr = dst_mapped + y_count;
-				for (uint32_t y = 0; y < CH; ++y)
+				for (uint16_t r = 0; r < fh; ++r)
+					std::memcpy(dst_mapped + size_t(fy + r) * W + fx, scratch_unwarp_y.data() + size_t(r) * fw, fw);
+
+				const uint16_t uv_h = fh / 2;
+				const uint16_t uv_w = fw / 2;
+				const uint16_t uv_y0 = fy / 2;
+				const uint32_t CW = W / 2;
+				scratch_unwarp_cb.resize(size_t(uv_w) * uv_h * 2);
+				for (uint16_t r = 0; r < uv_h; ++r)
 				{
-					const uint32_t sy = map_y[y * 2] / 2;
-					const uint8_t * scb = scratch_unwarp_cb.data() + size_t(sy) * CW;
-					const uint8_t * scr = scratch_unwarp_cr.data() + size_t(sy) * CW;
-					uint8_t * drow = dst_cbcr + size_t(y) * W;
-					for (uint32_t x = 0; x < CW; ++x)
+					const uint32_t sy = my[r * 2] / 2;
+					const uint8_t * scb = scratch_cb_8.data() + size_t(sy) * CW;
+					const uint8_t * scr = scratch_cr_8.data() + size_t(sy) * CW;
+					uint8_t * drow = scratch_unwarp_cb.data() + size_t(r) * uv_w * 2;
+					for (uint16_t c = 0; c < uv_w; ++c)
 					{
-						const uint32_t sx = map_x[x * 2] / 2;
-						drow[2 * x] = scb[sx];
-						drow[2 * x + 1] = scr[sx];
+						const uint32_t sx = mx[c * 2] / 2;
+						drow[2 * c + 0] = scb[sx];
+						drow[2 * c + 1] = scr[sx];
 					}
 				}
-			}
-			else
-			{
-				uint8_t * dst_cbcr = dst_mapped + y_count;
-				for (size_t i = 0; i < c_count; ++i)
-				{
-					dst_cbcr[2 * i] = scratch_cb_8[i];
-					dst_cbcr[2 * i + 1] = scratch_cr_8[i];
-				}
+				for (uint16_t r = 0; r < uv_h; ++r)
+					std::memcpy(dst_cbcr + size_t(uv_y0 + r) * W + fx, scratch_unwarp_cb.data() + size_t(r) * uv_w * 2, uv_w * 2);
 			}
 		}
 	}
@@ -528,7 +581,6 @@ void pyrowave_decoder::frame_completed(
 		if (pyrowave_decoder_decode_cpu_buffer_synchronous(pw_decoder, &cpu_buf) != PYROWAVE_SUCCESS)
 		{
 			item->free = true;
-			frame_bytes.clear();
 			spdlog::warn("pyrowave_decoder_decode_cpu_buffer_synchronous (10-bit) failed");
 			return;
 		}
@@ -561,7 +613,7 @@ void pyrowave_decoder::frame_completed(
 			return 0.5f - 0.5f * std::cos(t * 3.14159265f);
 		};
 
-		const uint8_t * raw_ptr = frame_bytes.data() + fovea_data_offset;
+		const uint8_t * raw_ptr = bytes.data() + fovea_data_offset;
 		const bool is_rgb444 = (fflags & PYROWAVE_FLAG_FOVEA_RGB444) != 0;
 		if (bit_depth == 8 && is_rgb444)
 		{
@@ -814,11 +866,9 @@ void pyrowave_decoder::frame_completed(
 			}
 		}
 	}
-	frame_bytes.clear();
-
 	auto handle = std::make_shared<pyrowave_blit_handle>(
-	        feedback,
-	        view_info,
+	        job.feedback,
+	        job.view_info,
 	        *item->view_full,
 	        item->image,
 	        extent,
@@ -826,6 +876,24 @@ void pyrowave_decoder::frame_completed(
 	        *item->semaphore,
 	        item->semaphore_val,
 	        item->free);
+
+	if ((fflags & PYROWAVE_FLAG_FOVEA_WARP) != 0 && fw > 0 && fh > 0 && stream_index < 2)
+	{
+		const float inv_w = 1.0f / float(extent.width);
+		const float inv_h = 1.0f / float(extent.height);
+		handle->warp_params = {
+		        (float(fx) + float(fw) * 0.5f) * inv_w,
+		        (float(fy) + float(fh) * 0.5f) * inv_h,
+		        0.85f,
+		        0.0f,
+		};
+		handle->fovea_rect = {
+		        float(fx) * inv_w,
+		        float(fy) * inv_h,
+		        float(fx + fw) * inv_w,
+		        float(fy + fh) * inv_h,
+		};
+	}
 
 	cmd.reset();
 	cmd.begin({.flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit});
@@ -936,8 +1004,7 @@ void pyrowave_decoder::frame_completed(
 	{
 		const auto t_dec1 = std::chrono::steady_clock::now();
 		const float dec_ms = std::chrono::duration<float, std::milli>(t_dec1 - t_dec0).count();
-		const size_t total_b = frame_bytes.size();
-		const size_t periph_b = (total_b > raw_fovea_bytes) ? (total_b - raw_fovea_bytes) : 0;
+		const size_t periph_b = (total_frame_bytes > raw_fovea_bytes) ? (total_frame_bytes - raw_fovea_bytes) : 0;
 		std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
 		g_pw_stats.decode_ms = (g_pw_stats.frames_decoded == 0) ? dec_ms : (g_pw_stats.decode_ms * 0.85f + dec_ms * 0.15f);
 		g_pw_stats.frames_decoded++;

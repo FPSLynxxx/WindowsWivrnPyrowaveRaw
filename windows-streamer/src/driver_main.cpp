@@ -289,10 +289,10 @@ public:
 		uint16_t eff_feather = cfg_.fovea_feather;
 		float eff_cpd = cfg_.cpd_nyquist;
 		float eff_chroma = cfg_.chroma_cpd_scale;
-		// Apple Vision Pro unwarps in a Metal GPU shader (~0.2 ms); Steam Frame's current CPU unwarp
-		// blocks network_thread for ~25-40 ms at high res, causing UDP rmem_max shard drops.
+		// Both Apple Vision Pro (Metal shader) and Steam Frame (Vulkan reprojection.glsl + async decode worker)
+		// now unwarp on the GPU in ~0.1-0.2 ms with zero network_thread blocking.
 		bool eff_rgb444 = cfg_.fovea_rgb444;
-		bool eff_warp = wivrn_mode ? false : cfg_.fovea_warp;
+		bool eff_warp = cfg_.fovea_warp;
 
 		if (wivrn_mode && net_)
 		{

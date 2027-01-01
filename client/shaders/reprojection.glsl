@@ -24,6 +24,8 @@ layout(push_constant) uniform pc
 	ivec4 a_rect;
 	vec4 scale;
 	vec4 bias;
+	vec4 warp_params; // xy = center UV, z = k (0 = disabled), w = unused
+	vec4 fovea_rect;  // xy = min UV, zw = max UV (unwarped RAW fovea region)
 };
 
 #ifdef VERT_SHADER
@@ -69,8 +71,31 @@ vec4 sRGB_to_linear_rgba(vec4 x)
 	        x.a);
 }
 
+float unwarp_axis_1d(float u, float c, float k)
+{
+	float d = u - c;
+	float ad = abs(d);
+	float max_d = (d >= 0.0) ? max(1.0 - c, 1e-4) : max(c, 1e-4);
+	float t = min(ad / max_d, 1.0);
+	float t_enc = (-1.0 + sqrt(1.0 + 4.0 * k * t * (1.0 + k))) / (2.0 * k);
+	return clamp(c + (d >= 0.0 ? 1.0 : -1.0) * max_d * t_enc, 0.0, 1.0);
+}
+
 void main()
 {
+	vec2 sampleUV = inUV.xy;
+	if (warp_params.z > 0.001)
+	{
+		bool in_fovea = (fovea_rect.z > fovea_rect.x) &&
+		                (sampleUV.x >= fovea_rect.x && sampleUV.x <= fovea_rect.z &&
+		                 sampleUV.y >= fovea_rect.y && sampleUV.y <= fovea_rect.w);
+		if (!in_fovea)
+		{
+			sampleUV.x = unwarp_axis_1d(sampleUV.x, warp_params.x, warp_params.z);
+			sampleUV.y = unwarp_axis_1d(sampleUV.y, warp_params.y, warp_params.z);
+		}
+	}
+
 	if (alpha == 1)
 	{
 		// Avoid sampling between the eyes
@@ -78,10 +103,10 @@ void main()
 		float d = a.x - 0.5;
 		if (abs(d) *a_rect.z < 1)
 			a.x += (d > 0 ? 1 : -1)  / float(a_rect.z);
-		outColor = vec4(texture(rgb[0], inUV.xy).rgb, texture(rgb[1], a).r);
+		outColor = vec4(texture(rgb[0], sampleUV).rgb, texture(rgb[1], a).r);
 	}
 	else
-		outColor = texture(rgb[0], inUV.xy).rgba;
+		outColor = texture(rgb[0], sampleUV).rgba;
 
 	if (do_srgb)
 	{

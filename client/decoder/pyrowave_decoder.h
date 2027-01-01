@@ -17,7 +17,11 @@
 
 #include <array>
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
+#include <optional>
+#include <thread>
 #include <vector>
 
 namespace wivrn
@@ -105,6 +109,21 @@ public:
 	}
 
 private:
+	// Async 1-deep latest-frame decode worker (keeps network_thread non-blocking for UDP recv)
+	struct pending_frame
+	{
+		std::vector<uint8_t> bytes;
+		wivrn::from_headset::feedback feedback;
+		wivrn::to_headset::video_stream_data_shard::view_info_t view_info;
+	};
+	std::mutex queue_mtx;
+	std::condition_variable queue_cv;
+	std::optional<pending_frame> pending;
+	bool stop_thread = false;
+	std::thread decode_thread;
+
+	void decode_worker_loop();
+	void decode_and_submit(pending_frame && job);
 	image * get_free();
 };
 
