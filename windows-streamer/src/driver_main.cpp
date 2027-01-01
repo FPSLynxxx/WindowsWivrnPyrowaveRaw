@@ -281,9 +281,9 @@ public:
 	{
 		uint32_t eff_mbps = cfg_.bitrate_mbps;
 		uint16_t eff_fovea = cfg_.fovea_raw_size;
-		if (cfg_.quality_preset == 0) { eff_mbps = 120; eff_fovea = 192; }
-		else if (cfg_.quality_preset == 1) { eff_mbps = 180; eff_fovea = 256; }
-		else if (cfg_.quality_preset == 2) { eff_mbps = 300; eff_fovea = 320; }
+		if (cfg_.quality_preset == 0) { eff_mbps = 100; eff_fovea = 128; }
+		else if (cfg_.quality_preset == 1) { eff_mbps = 120; eff_fovea = 192; }
+		else if (cfg_.quality_preset == 2) { eff_mbps = 220; eff_fovea = 256; }
 
 		uint16_t eff_feather = cfg_.fovea_feather;
 		float eff_cpd = cfg_.cpd_nyquist;
@@ -313,7 +313,16 @@ public:
 		if (cfg_.auto_bandwidth_guard && eff_fovea > 0)
 		{
 			const double bpp = eff_rgb444 ? 3.0 : 1.5;
-			const double raw_mbps = (double(eff_fovea) * eff_fovea * bpp * 2.0 * 8.0 * cfg_.refresh_hz) / 1e6;
+			const double hz = std::max(30.0, double(cfg_.refresh_hz));
+			const double max_raw_mbps = std::max(40.0, double(cfg_.max_total_mbps) * 0.65);
+			while (eff_fovea > 96)
+			{
+				const double raw_mbps = (double(eff_fovea) * eff_fovea * bpp * 2.0 * 8.0 * hz) / 1e6;
+				if (raw_mbps <= max_raw_mbps)
+					break;
+				eff_fovea = static_cast<uint16_t>(eff_fovea - 16);
+			}
+			const double raw_mbps = (double(eff_fovea) * eff_fovea * bpp * 2.0 * 8.0 * hz) / 1e6;
 			const double max_periph = std::max(40.0, double(cfg_.max_total_mbps) - raw_mbps);
 			if (eff_mbps > static_cast<uint32_t>(max_periph))
 				eff_mbps = static_cast<uint32_t>(max_periph);
@@ -345,7 +354,11 @@ public:
 			{
 				last_wivrn_mode_ = wivrn_mode;
 				apply_effective_encoder_params(wivrn_mode);
-				drv_log(std::string("ClientProfile: ") + (wivrn_mode ? "Steam Frame / WiVRn (NV12 PYRX)" : "VisionPro (RGB444/warp)"));
+				drv_log(std::string("ClientProfile: ") +
+				        (wivrn_mode ? "Steam Frame / WiVRn" : "VisionPro") +
+				        " (fovea=" + std::to_string(eff_fovea_size_) +
+				        (eff_rgb444_ ? " RGB444" : " NV12") +
+				        ", maxTotal=" + std::to_string(cfg_.max_total_mbps) + " Mbps)");
 			}
 
 			// Publish 1-line live telemetry into native SteamVR Settings -> PyroWave VR tab every 1s

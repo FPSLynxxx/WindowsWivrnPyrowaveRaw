@@ -666,10 +666,17 @@ bool WiVRnProtocolSession::send_video_frame(
 		return false;
 
 	std::lock_guard<std::mutex> lk(send_mtx_);
-	constexpr size_t kMaxShardBytes = 1280;
+	constexpr size_t kMaxShardBytes = 1380;
 	const size_t total = pyrx_bytes.size();
 	const uint16_t shard_count = static_cast<uint16_t>((total + kMaxShardBytes - 1) / kMaxShardBytes);
 	const int64_t now_ns = steady_now_ns() + clock_offset_ns_.load();
+
+	// Smooth UDP pacing: avoid 7+ Gbps micro-bursts that overflow Linux's default 212 KB rmem_max on Wi-Fi.
+	// Target ~380 Mbps wire pacing (~29 us per 1380 B shard), capped at 3.8 ms total per eye for 90 Hz headroom.
+	const auto t_pace_start = std::chrono::steady_clock::now();
+	const double target_us_per_shard = (shard_count > 1)
+	                                           ? std::min(29.0, 3800.0 / double(shard_count - 1))
+	                                           : 0.0;
 
 	for (uint16_t idx = 0; idx < shard_count; ++idx)
 	{
@@ -715,10 +722,11 @@ bool WiVRnProtocolSession::send_video_frame(
 		if (!send_udp_packet(serialized))
 			return false;
 
-		if (has_udp_peer_ && ((idx + 1) & 7u) == 0u && idx + 1 < shard_count)
+		if (has_udp_peer_ && idx + 1 < shard_count && target_us_per_shard > 0.5)
 		{
-			const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(12);
-			while (std::chrono::steady_clock::now() < until)
+			const auto next_due = t_pace_start + std::chrono::microseconds(
+			                                             static_cast<int64_t>(double(idx + 1) * target_us_per_shard));
+			while (std::chrono::steady_clock::now() < next_due)
 				YieldProcessor();
 		}
 	}
