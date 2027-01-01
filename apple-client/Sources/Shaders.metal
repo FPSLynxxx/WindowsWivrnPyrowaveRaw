@@ -30,7 +30,7 @@ vertex VertexOut fullscreenVertex(uint vid [[vertex_id]]) {
         float2(0.0, -1.0)
     };
     VertexOut out;
-    out.position = float4(pos[vid], 0.5, 1.0);
+    out.position = float4(pos[vid], 0.05, 1.0);
     out.uv = uv[vid];
     return out;
 }

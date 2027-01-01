@@ -29,6 +29,7 @@ final class VRStreamRenderer {
     private let device: MTLDevice
     private let commandQueue: MTLCommandQueue
     private let pipelineState: MTLRenderPipelineState
+    private let depthState: MTLDepthStencilState
     private let client: StreamClient
     private let eyeWidth: UInt32
     private let eyeHeight: UInt32
@@ -69,6 +70,14 @@ final class VRStreamRenderer {
             return nil
         }
         self.pipelineState = pso
+
+        let dsDesc = MTLDepthStencilDescriptor()
+        dsDesc.depthCompareFunction = .always
+        dsDesc.isDepthWriteEnabled = true
+        guard let ds = device.makeDepthStencilState(descriptor: dsDesc) else {
+            return nil
+        }
+        self.depthState = ds
 
         for eye in 0..<2 {
             do {
@@ -210,22 +219,31 @@ final class VRStreamRenderer {
         for (viewIdx, view) in drawable.views.enumerated() {
             let eye = min(viewIdx, 1)
             let texIdx = view.textureMap.textureIndex
+            let colorTex = drawable.colorTextures[texIdx]
+            let depthTex = drawable.depthTextures[texIdx]
+            if renderTick == 1 {
+                AVPLogger.shared.log("view[\(viewIdx)] texIdx=\(texIdx) slice=\(view.textureMap.sliceIndex) c=\(colorTex.width)x\(colorTex.height) t=\(colorTex.textureType.rawValue) f=\(colorTex.pixelFormat.rawValue) d=\(depthTex.width)x\(depthTex.height) df=\(depthTex.pixelFormat.rawValue)")
+            }
             let rpDesc = MTLRenderPassDescriptor()
-            rpDesc.colorAttachments[0].texture = drawable.colorTextures[texIdx]
+            rpDesc.colorAttachments[0].texture = colorTex
             rpDesc.colorAttachments[0].slice = view.textureMap.sliceIndex
             rpDesc.colorAttachments[0].loadAction = .clear
             rpDesc.colorAttachments[0].storeAction = .store
             rpDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.25, green: 0.05, blue: 0.25, alpha: 1.0)
 
-            rpDesc.depthAttachment.texture = drawable.depthTextures[texIdx]
+            rpDesc.depthAttachment.texture = depthTex
             rpDesc.depthAttachment.slice = view.textureMap.sliceIndex
             rpDesc.depthAttachment.loadAction = .clear
             rpDesc.depthAttachment.storeAction = .store
             rpDesc.depthAttachment.clearDepth = 0.0
 
-            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpDesc) else { continue }
+            guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpDesc) else {
+                AVPLogger.shared.log("ERROR: makeRenderCommandEncoder returned nil for view \(viewIdx)!")
+                continue
+            }
             enc.setViewport(view.textureMap.viewport)
             enc.setRenderPipelineState(pipelineState)
+            enc.setDepthStencilState(depthState)
 
             if let dec = decoders[eye],
                let pY = dec.periphY,
