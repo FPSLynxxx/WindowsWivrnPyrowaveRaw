@@ -134,7 +134,6 @@ final class VRStreamRenderer {
         frame.startSubmission()
 
         guard let drawable = frame.queryDrawable() else {
-            frame.endSubmission()
             return
         }
 
@@ -190,8 +189,8 @@ final class VRStreamRenderer {
             rpDesc.depthAttachment.texture = drawable.depthTextures[texIdx]
             rpDesc.depthAttachment.slice = view.textureMap.sliceIndex
             rpDesc.depthAttachment.loadAction = .clear
-            rpDesc.depthAttachment.storeAction = .dontCare
-            rpDesc.depthAttachment.clearDepth = 1.0
+            rpDesc.depthAttachment.storeAction = .store
+            rpDesc.depthAttachment.clearDepth = 0.0
 
             guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpDesc) else { continue }
             enc.setViewport(view.textureMap.viewport)

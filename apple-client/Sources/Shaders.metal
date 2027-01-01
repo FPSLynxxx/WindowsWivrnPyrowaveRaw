@@ -30,7 +30,7 @@ vertex VertexOut fullscreenVertex(uint vid [[vertex_id]]) {
         float2(0.0, -1.0)
     };
     VertexOut out;
-    out.position = float4(pos[vid], 0.0, 1.0);
+    out.position = float4(pos[vid], 0.5, 1.0);
     out.uv = uv[vid];
     return out;
 }
@@ -53,6 +53,10 @@ fragment float4 compositeEyeFragment(
     texture2d<float> foveaY   [[texture(3)]],
     texture2d<float> foveaUV  [[texture(4)]]
 ) {
+    if (in.uv.x < 0.06 && in.uv.y < 0.06) {
+        return (u.hasFrame > 0) ? float4(0.0, 1.0, 0.0, 1.0) : float4(1.0, 0.1, 0.1, 1.0);
+    }
+
     if (u.hasFrame == 0) {
         // Clearly visible cyan standby grid while waiting for first stream frame from PC
         float2 grid = abs(fract(in.uv * 16.0 - 0.5) - 0.5) / fwidth(in.uv * 16.0);

@@ -337,11 +337,19 @@ public:
 				if (okR)
 					net_->send_frame(1, fid, wire_right_);
 
-				if (fid == 0 || (fid % 300) == 0)
+				if (fid == 0 || fid == 60 || (fid % 300) == 0)
 				{
+					uint64_t sum = 0;
+					for (uint32_t sy = 0; sy < cfg_.eye_height; sy += 32)
+					{
+						const uint8_t * row = base + size_t(sy) * mapped.RowPitch;
+						for (uint32_t sx = 0; sx < cfg_.eye_width * 2; sx += 32)
+							sum += row[sx * 4] + row[sx * 4 + 1] + row[sx * 4 + 2];
+					}
 					drv_log("Present: sent fid=" + std::to_string(fid) + " okL=" + std::to_string(okL) +
 					        " bytesL=" + std::to_string(wire_left_.size()) +
-					        " okR=" + std::to_string(okR) + " bytesR=" + std::to_string(wire_right_.size()));
+					        " okR=" + std::to_string(okR) + " bytesR=" + std::to_string(wire_right_.size()) +
+					        " pixelSum=" + std::to_string(sum));
 				}
 
 				d3d_ctx_->Unmap(staging_tex_, 0);
