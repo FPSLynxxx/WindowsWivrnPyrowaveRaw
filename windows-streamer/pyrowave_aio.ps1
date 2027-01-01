@@ -235,7 +235,11 @@ function Invoke-Install {
         if (-not (Get-NetFirewallRule -DisplayName "WiVRn PyroWave UDP 9757" -ErrorAction SilentlyContinue)) {
             New-NetFirewallRule -DisplayName "WiVRn PyroWave UDP 9757" -Direction Inbound -Protocol UDP -LocalPort 9757 -Action Allow -Profile Private | Out-Null
         }
-        Write-Host "Firewall rules verified for TCP/UDP 9757 (Private)." -ForegroundColor Green
+        # Babble-Frame-Runtime -> VRCFaceTracking (vrcft_link 6767, Babble OSC 8888, VRChat Native 9000, PyroWave Relay 9759)
+        if (-not (Get-NetFirewallRule -DisplayName "WiVRn PyroWave Babble VRCFT UDP" -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -DisplayName "WiVRn PyroWave Babble VRCFT UDP" -Direction Inbound -Protocol UDP -LocalPort 6767,8888,9000,9759 -Action Allow -Profile Private | Out-Null
+        }
+        Write-Host "Firewall rules verified for TCP/UDP 9757 + Babble/VRCFT UDP 6767,8888,9000,9759 (Private)." -ForegroundColor Green
     } catch {
         Write-Host "Note: Run as Administrator once if Windows Firewall blocks port 9757." -ForegroundColor Yellow
     }

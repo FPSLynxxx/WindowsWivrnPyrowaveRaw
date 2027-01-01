@@ -48,6 +48,8 @@ add_library(pyrowave_hybrid_core STATIC
     src/mdns_advertiser.cpp
     src/audio_capture.h
     src/audio_capture.cpp
+    src/vrcft_bridge.h
+    src/vrcft_bridge.cpp
     src/wivrn_protocol.h
     src/wivrn_protocol.cpp
 )

@@ -24,6 +24,7 @@
     "max_total_mbps": 520,
     "dynamic_bitrate": true,
     "adaptive_prediction": true,
+    "vrcft_passthrough": true,
     "hdr_10bit": false,
     "fovea_rgb444": true,
     "fovea_debug_box": false,

@@ -10,6 +10,7 @@
 #include "mdns_advertiser.h"
 #include "net_transport.h"
 #include "pyrowave_hybrid_encoder.h"
+#include "vrcft_bridge.h"
 #include "wivrn_protocol.h"
 
 #include <openvr_driver.h>
@@ -107,6 +108,7 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.max_total_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("max_total_mbps", c.max_total_mbps), 200, 900));
 	c.dynamic_bitrate = read_b("dynamic_bitrate", c.dynamic_bitrate);
 	c.adaptive_prediction = read_b("adaptive_prediction", c.adaptive_prediction);
+	c.vrcft_passthrough = read_b("vrcft_passthrough", c.vrcft_passthrough);
 	c.hdr_10bit = read_b("hdr_10bit", c.hdr_10bit);
 	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
 	c.fovea_debug_box = read_b("fovea_debug_box", c.fovea_debug_box);
@@ -119,8 +121,8 @@ class PyroWaveHmdDriver final : public vr::ITrackedDeviceServerDriver,
                                 public vr::IVRVirtualDisplay
 {
 public:
-	PyroWaveHmdDriver(wivrn_win::StreamerConfig cfg, wivrn_win::NetTransport * net) :
-	        cfg_(cfg), net_(net)
+	PyroWaveHmdDriver(wivrn_win::StreamerConfig cfg, wivrn_win::NetTransport * net, wivrn_win::VrcftOscBridge * vrcft) :
+	        cfg_(cfg), net_(net), vrcft_(vrcft)
 	{
 	}
 
@@ -206,10 +208,13 @@ public:
 	{
 		enc_left_.reset();
 		enc_right_.reset();
-		if (staging_tex_)
+		for (int i = 0; i < 2; ++i)
 		{
-			staging_tex_->Release();
-			staging_tex_ = nullptr;
+			if (staging_tex_[i])
+			{
+				staging_tex_[i]->Release();
+				staging_tex_[i] = nullptr;
+			}
 		}
 		if (d3d_ctx_)
 		{
@@ -477,6 +482,12 @@ public:
 				}
 				cfg_.dynamic_bitrate = next.dynamic_bitrate;
 				cfg_.adaptive_prediction = next.adaptive_prediction;
+				if (next.vrcft_passthrough != cfg_.vrcft_passthrough)
+				{
+					cfg_.vrcft_passthrough = next.vrcft_passthrough;
+					if (vrcft_)
+						vrcft_->set_enabled(cfg_.vrcft_passthrough);
+				}
 				cfg_.hdr_10bit = next.hdr_10bit;
 				cfg_.enable_haptics = next.enable_haptics;
 				cfg_.haptic_strength = next.haptic_strength;
@@ -493,10 +504,12 @@ public:
 				cfg_.fovea_debug_box = next.fovea_debug_box;
 			}
 
-			// Sync native Vision Pro IPD automatically when client reports it
+			// Sync native Vision Pro IPD + forward live eye gaze to VRCFT OSC bridge when connected
 			if (net_ && net_->is_connected())
 			{
 				const auto hp = net_->latest_pose();
+				if (vrcft_ && cfg_.vrcft_passthrough)
+					vrcft_->emit_eye_gaze(hp.gaze_left[0], hp.gaze_left[1], hp.gaze_right[0], hp.gaze_right[1]);
 				if (hp.ipd_meters > 0.045f && hp.ipd_meters < 0.085f && std::abs(hp.ipd_meters - last_client_ipd_) > 0.0005f)
 				{
 					last_client_ipd_ = hp.ipd_meters;
@@ -620,30 +633,40 @@ public:
 		D3D11_TEXTURE2D_DESC desc{};
 		shared_tex->GetDesc(&desc);
 
-		if (!staging_tex_ || staging_w_ != desc.Width || staging_h_ != desc.Height || staging_fmt_ != desc.Format)
+		if (!staging_tex_[0] || staging_w_ != desc.Width || staging_h_ != desc.Height || staging_fmt_ != desc.Format)
 		{
-			if (staging_tex_)
-				staging_tex_->Release();
+			for (int i = 0; i < 2; ++i)
+			{
+				if (staging_tex_[i])
+				{
+					staging_tex_[i]->Release();
+					staging_tex_[i] = nullptr;
+				}
+			}
 			D3D11_TEXTURE2D_DESC sdesc = desc;
 			sdesc.Usage = D3D11_USAGE_STAGING;
 			sdesc.BindFlags = 0;
 			sdesc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
 			sdesc.MiscFlags = 0;
-			if (SUCCEEDED(d3d_device_->CreateTexture2D(&sdesc, nullptr, &staging_tex_)))
+			if (SUCCEEDED(d3d_device_->CreateTexture2D(&sdesc, nullptr, &staging_tex_[0])) &&
+			    SUCCEEDED(d3d_device_->CreateTexture2D(&sdesc, nullptr, &staging_tex_[1])))
 			{
 				staging_w_ = desc.Width;
 				staging_h_ = desc.Height;
 				staging_fmt_ = desc.Format;
-				drv_log("Present: staging created " + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
-				        " fmt=" + std::to_string(static_cast<int>(desc.Format)));
+				staging_idx_ = 0;
+				drv_log("Present: double-buffered async staging ring created " + std::to_string(desc.Width) + "x" +
+				        std::to_string(desc.Height) + " fmt=" + std::to_string(static_cast<int>(desc.Format)));
 			}
 		}
 
-		if (staging_tex_ && desc.Width >= cfg_.eye_width * 2 && desc.Height >= cfg_.eye_height)
+		ID3D11Texture2D * cur_staging = staging_tex_[staging_idx_ & 1];
+		staging_idx_ ^= 1;
+		if (cur_staging && desc.Width >= cfg_.eye_width * 2 && desc.Height >= cfg_.eye_height)
 		{
-			d3d_ctx_->CopyResource(staging_tex_, shared_tex);
+			d3d_ctx_->CopyResource(cur_staging, shared_tex);
 			D3D11_MAPPED_SUBRESOURCE mapped{};
-			if (SUCCEEDED(d3d_ctx_->Map(staging_tex_, 0, D3D11_MAP_READ, 0, &mapped)))
+			if (SUCCEEDED(d3d_ctx_->Map(cur_staging, 0, D3D11_MAP_READ, 0, &mapped)))
 			{
 				const auto t_present_start = std::chrono::steady_clock::now();
 				const bool is_bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
@@ -784,7 +807,7 @@ public:
 					        " pixelSum=" + std::to_string(sum));
 				}
 
-				d3d_ctx_->Unmap(staging_tex_, 0);
+				d3d_ctx_->Unmap(cur_staging, 0);
 			}
 		}
 		if (km)
@@ -825,12 +848,14 @@ public:
 private:
 	wivrn_win::StreamerConfig cfg_;
 	wivrn_win::NetTransport * net_ = nullptr;
+	wivrn_win::VrcftOscBridge * vrcft_ = nullptr;
 	vr::TrackedDeviceIndex_t object_id_ = vr::k_unTrackedDeviceIndexInvalid;
 	vr::VRInputComponentHandle_t proximity_handle_ = vr::k_ulInvalidInputComponentHandle;
 
 	ID3D11Device * d3d_device_ = nullptr;
 	ID3D11DeviceContext * d3d_ctx_ = nullptr;
-	ID3D11Texture2D * staging_tex_ = nullptr;
+	ID3D11Texture2D * staging_tex_[2] = {nullptr, nullptr};
+	int staging_idx_ = 0;
 	uint32_t staging_w_ = 0;
 	uint32_t staging_h_ = 0;
 	DXGI_FORMAT staging_fmt_ = DXGI_FORMAT_UNKNOWN;
@@ -890,6 +915,7 @@ public:
 		auto * di = vr::VRDriverInput();
 		di->CreateScalarComponent(props, "/input/trigger/value", &h_trigger_val_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedOneSided);
 		di->CreateBooleanComponent(props, "/input/trigger/click", &h_trigger_click_);
+		di->CreateBooleanComponent(props, "/input/trigger/touch", &h_trigger_touch_);
 		di->CreateScalarComponent(props, "/input/grip/value", &h_grip_val_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedOneSided);
 		di->CreateBooleanComponent(props, "/input/grip/click", &h_grip_click_);
 		di->CreateScalarComponent(props, "/input/joystick/x", &h_joy_x_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedTwoSided);
@@ -897,11 +923,26 @@ public:
 		di->CreateBooleanComponent(props, "/input/joystick/click", &h_joy_click_);
 		di->CreateBooleanComponent(props, "/input/joystick/touch", &h_joy_touch_);
 		di->CreateBooleanComponent(props, is_left ? "/input/x/click" : "/input/a/click", &h_btn_a_);
+		di->CreateBooleanComponent(props, is_left ? "/input/x/touch" : "/input/a/touch", &h_btn_a_touch_);
 		di->CreateBooleanComponent(props, is_left ? "/input/y/click" : "/input/b/click", &h_btn_b_);
+		di->CreateBooleanComponent(props, is_left ? "/input/y/touch" : "/input/b/touch", &h_btn_b_touch_);
+		di->CreateBooleanComponent(props, "/input/thumbrest/touch", &h_thumbrest_touch_);
 		di->CreateBooleanComponent(props, "/input/system/click", &h_btn_sys_);
 		di->CreateHapticComponent(props, "/output/haptic", &h_haptic_);
 
-		drv_log(std::string("Activate: Controller ") + (is_left ? "LEFT" : "RIGHT") + " activated");
+		// 31-bone OpenVR hand skeleton for VRChat & Half-Life: Alyx finger curl gestures
+		init_default_skeleton();
+		di->CreateSkeletonComponent(
+		        props,
+		        is_left ? "/input/skeleton/left" : "/input/skeleton/right",
+		        is_left ? "/skeleton/hand/left" : "/skeleton/hand/right",
+		        "/pose/raw",
+		        vr::VRSkeletalTracking_Estimated,
+		        skel_bones_,
+		        31,
+		        &h_skeleton_);
+
+		drv_log(std::string("Activate: Controller ") + (is_left ? "LEFT" : "RIGHT") + " activated (touch + skeleton + velocity)");
 		return vr::VRInitError_None;
 	}
 
@@ -931,6 +972,12 @@ public:
 		pose.vecPosition[0] = st.grip_pos[0];
 		pose.vecPosition[1] = st.grip_pos[1];
 		pose.vecPosition[2] = st.grip_pos[2];
+		pose.vecVelocity[0] = st.vel[0];
+		pose.vecVelocity[1] = st.vel[1];
+		pose.vecVelocity[2] = st.vel[2];
+		pose.vecAngularVelocity[0] = st.ang_vel[0];
+		pose.vecAngularVelocity[1] = st.ang_vel[1];
+		pose.vecAngularVelocity[2] = st.ang_vel[2];
 		double qw = st.grip_quat[0], qx = st.grip_quat[1], qy = st.grip_quat[2], qz = st.grip_quat[3];
 		double qlen = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
 		if (qlen > 1e-4)
@@ -957,6 +1004,7 @@ public:
 		auto * di = vr::VRDriverInput();
 		di->UpdateScalarComponent(h_trigger_val_, st.trigger, 0.0);
 		di->UpdateBooleanComponent(h_trigger_click_, st.trigger_click || st.trigger > 0.8f, 0.0);
+		di->UpdateBooleanComponent(h_trigger_touch_, st.trigger_touch || st.trigger > 0.05f, 0.0);
 		di->UpdateScalarComponent(h_grip_val_, st.squeeze, 0.0);
 		di->UpdateBooleanComponent(h_grip_click_, st.squeeze_click || st.squeeze > 0.8f, 0.0);
 		di->UpdateScalarComponent(h_joy_x_, st.thumbstick_x, 0.0);
@@ -964,19 +1012,59 @@ public:
 		di->UpdateBooleanComponent(h_joy_click_, st.thumbstick_click, 0.0);
 		di->UpdateBooleanComponent(h_joy_touch_, st.thumbstick_touch, 0.0);
 		di->UpdateBooleanComponent(h_btn_a_, st.btn_a, 0.0);
+		di->UpdateBooleanComponent(h_btn_a_touch_, st.btn_a_touch || st.btn_a, 0.0);
 		di->UpdateBooleanComponent(h_btn_b_, st.btn_b, 0.0);
+		di->UpdateBooleanComponent(h_btn_b_touch_, st.btn_b_touch || st.btn_b, 0.0);
+		di->UpdateBooleanComponent(h_thumbrest_touch_, st.thumbrest_touch || st.thumbstick_touch || st.btn_a_touch || st.btn_b_touch, 0.0);
 		di->UpdateBooleanComponent(h_btn_sys_, st.btn_system || st.btn_menu, 0.0);
+
+		if (h_skeleton_ != vr::k_ulInvalidInputComponentHandle)
+		{
+			update_finger_curls(st);
+			di->UpdateSkeletonComponent(h_skeleton_, vr::VRSkeletalMotionRange_WithController, skel_bones_, 31);
+			di->UpdateSkeletonComponent(h_skeleton_, vr::VRSkeletalMotionRange_WithoutController, skel_bones_, 31);
+		}
 	}
 
 	vr::VRInputComponentHandle_t haptic_handle() const { return h_haptic_; }
 
 private:
+	void init_default_skeleton()
+	{
+		for (int i = 0; i < 31; ++i)
+		{
+			skel_bones_[i].position = {0.0f, 0.0f, 0.0f, 1.0f};
+			skel_bones_[i].orientation = {1.0f, 0.0f, 0.0f, 0.0f};
+		}
+	}
+
+	static vr::HmdQuaternionf_t curl_quat(float rad)
+	{
+		const float h = rad * 0.5f;
+		return {std::cos(h), std::sin(h), 0.0f, 0.0f};
+	}
+
+	void update_finger_curls(const wivrn_win::ControllerState & st)
+	{
+		const float thumb_curl = (st.thumbrest_touch || st.thumbstick_touch || st.btn_a_touch || st.btn_b_touch) ? 0.65f : 0.05f;
+		const float index_curl = std::clamp(st.trigger, st.trigger_touch ? 0.25f : 0.0f, 1.0f);
+		const float grip_curl = std::clamp(st.squeeze, st.squeeze_touch ? 0.25f : 0.0f, 1.0f);
+
+		// OpenVR 31-bone hand indices: Thumb(2-4), Index(6-9), Middle(11-14), Ring(16-19), Pinky(21-24)
+		for (int b = 2; b <= 4; ++b) skel_bones_[b].orientation = curl_quat(thumb_curl * 0.7f);
+		for (int b = 7; b <= 9; ++b) skel_bones_[b].orientation = curl_quat(index_curl * 1.15f);
+		for (int b = 12; b <= 14; ++b) skel_bones_[b].orientation = curl_quat(grip_curl * 1.2f);
+		for (int b = 17; b <= 19; ++b) skel_bones_[b].orientation = curl_quat(grip_curl * 1.2f);
+		for (int b = 22; b <= 24; ++b) skel_bones_[b].orientation = curl_quat(grip_curl * 1.2f);
+	}
+
 	int hand_ = 0;
 	uint64_t universe_id_ = 30;
 	wivrn_win::NetTransport * net_ = nullptr;
 	vr::TrackedDeviceIndex_t object_id_ = vr::k_unTrackedDeviceIndexInvalid;
 	vr::VRInputComponentHandle_t h_trigger_val_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_trigger_click_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_trigger_touch_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_grip_val_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_grip_click_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_joy_x_ = vr::k_ulInvalidInputComponentHandle;
@@ -984,9 +1072,14 @@ private:
 	vr::VRInputComponentHandle_t h_joy_click_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_joy_touch_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_btn_a_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_btn_a_touch_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_btn_b_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_btn_b_touch_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_thumbrest_touch_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_btn_sys_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_haptic_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRInputComponentHandle_t h_skeleton_ = vr::k_ulInvalidInputComponentHandle;
+	vr::VRBoneTransform_t skel_bones_[31]{};
 };
 
 class PyroWaveServerProvider final : public vr::IServerTrackedDeviceProvider
@@ -1002,7 +1095,11 @@ public:
 		net_->set_mic_enabled(cfg_.stream_mic);
 		net_->start(cfg_.port, cfg_.tcp_only);
 
-		hmd_ = std::make_unique<PyroWaveHmdDriver>(cfg_, net_.get());
+		vrcft_ = std::make_unique<wivrn_win::VrcftOscBridge>();
+		vrcft_->set_enabled(cfg_.vrcft_passthrough);
+		vrcft_->start(9759, 8888);
+
+		hmd_ = std::make_unique<PyroWaveHmdDriver>(cfg_, net_.get(), vrcft_.get());
 		vr::VRServerDriverHost()->TrackedDeviceAdded(
 		        "WIVRN_PYROWAVE_STEAMFRAME_0",
 		        vr::TrackedDeviceClass_HMD,
@@ -1028,6 +1125,11 @@ public:
 		ctrl_right_.reset();
 		ctrl_left_.reset();
 		hmd_.reset();
+		if (vrcft_)
+		{
+			vrcft_->stop();
+			vrcft_.reset();
+		}
 		if (net_)
 		{
 			net_->stop();
@@ -1068,6 +1170,7 @@ public:
 private:
 	wivrn_win::StreamerConfig cfg_;
 	std::unique_ptr<wivrn_win::NetTransport> net_;
+	std::unique_ptr<wivrn_win::VrcftOscBridge> vrcft_;
 	std::unique_ptr<PyroWaveHmdDriver> hmd_;
 	std::unique_ptr<PyroWaveControllerDriver> ctrl_left_;
 	std::unique_ptr<PyroWaveControllerDriver> ctrl_right_;

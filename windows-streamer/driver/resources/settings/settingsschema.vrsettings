@@ -129,6 +129,13 @@
         "text": "Dynamically tunes SteamVR motion-to-photon pose prediction from live WiVRn network RTT + GPU encode time for tighter tracking on Steam Frame."
       },
       {
+        "name": "/settings/driver_wivrn_pyrowave/vrcft_passthrough",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Babble / VRCFT Face & Eye Passthrough",
+        "text": "Relays Babble-Frame-Runtime OSC packets (UDP 9759 -> 127.0.0.1:8888) and forwards live OpenXR Eye Gaze to VRCFaceTracking."
+      },
+      {
         "name": "/settings/driver_wivrn_pyrowave/enable_haptics",
         "type": "bool",
         "control": "toggle",

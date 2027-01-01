@@ -22,6 +22,8 @@ struct ControllerState
 	bool connected = false;
 	float grip_pos[3] = {0.0f, 1.0f, -0.3f};
 	float grip_quat[4] = {1.0f, 0.0f, 0.0f, 0.0f}; // w, x, y, z
+	float vel[3] = {0.0f, 0.0f, 0.0f};             // linear velocity (m/s)
+	float ang_vel[3] = {0.0f, 0.0f, 0.0f};         // angular velocity (rad/s)
 	float aim_pos[3] = {0.0f, 1.0f, -0.3f};
 	float aim_quat[4] = {1.0f, 0.0f, 0.0f, 0.0f};
 	float trigger = 0.0f;
@@ -31,9 +33,14 @@ struct ControllerState
 	bool thumbstick_click = false;
 	bool thumbstick_touch = false;
 	bool trigger_click = false;
+	bool trigger_touch = false;
 	bool squeeze_click = false;
+	bool squeeze_touch = false;
 	bool btn_a = false; // A (right) / X (left)
+	bool btn_a_touch = false;
 	bool btn_b = false; // B (right) / Y (left)
+	bool btn_b_touch = false;
+	bool thumbrest_touch = false;
 	bool btn_menu = false;
 	bool btn_system = false;
 };

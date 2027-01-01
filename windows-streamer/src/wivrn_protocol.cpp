@@ -522,6 +522,12 @@ void WiVRnProtocolSession::run_receive_loop(
 					ctrl_[c].grip_quat[1] = dp.pose.orientation.x;
 					ctrl_[c].grip_quat[2] = dp.pose.orientation.y;
 					ctrl_[c].grip_quat[3] = dp.pose.orientation.z;
+					ctrl_[c].vel[0] = dp.linear_velocity.x;
+					ctrl_[c].vel[1] = dp.linear_velocity.y;
+					ctrl_[c].vel[2] = dp.linear_velocity.z;
+					ctrl_[c].ang_vel[0] = dp.angular_velocity.x;
+					ctrl_[c].ang_vel[1] = dp.angular_velocity.y;
+					ctrl_[c].ang_vel[2] = dp.angular_velocity.z;
 					ctrl_updated[c] = true;
 				}
 				else if (dp.device == wivrn::device_id::LEFT_AIM || dp.device == wivrn::device_id::RIGHT_AIM)
@@ -555,27 +561,37 @@ void WiVRnProtocolSession::run_receive_loop(
 				{
 					case id::LEFT_TRIGGER_VALUE:  ctrl_[0].trigger = v.value; dirty[0] = true; break;
 					case id::LEFT_TRIGGER_CLICK:  ctrl_[0].trigger_click = v.value > 0.5f; dirty[0] = true; break;
+					case id::LEFT_TRIGGER_TOUCH:  ctrl_[0].trigger_touch = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_SQUEEZE_VALUE:  ctrl_[0].squeeze = v.value; dirty[0] = true; break;
 					case id::LEFT_SQUEEZE_CLICK:  ctrl_[0].squeeze_click = v.value > 0.5f; dirty[0] = true; break;
+					case id::LEFT_SQUEEZE_TOUCH:  ctrl_[0].squeeze_touch = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_THUMBSTICK_X:   ctrl_[0].thumbstick_x = v.value; dirty[0] = true; break;
 					case id::LEFT_THUMBSTICK_Y:   ctrl_[0].thumbstick_y = v.value; dirty[0] = true; break;
 					case id::LEFT_THUMBSTICK_CLICK: ctrl_[0].thumbstick_click = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_THUMBSTICK_TOUCH: ctrl_[0].thumbstick_touch = v.value > 0.5f; dirty[0] = true; break;
+					case id::LEFT_THUMBREST_TOUCH: ctrl_[0].thumbrest_touch = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_X_CLICK:        ctrl_[0].btn_a = v.value > 0.5f; dirty[0] = true; break;
+					case id::LEFT_X_TOUCH:        ctrl_[0].btn_a_touch = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_Y_CLICK:        ctrl_[0].btn_b = v.value > 0.5f; dirty[0] = true; break;
+					case id::LEFT_Y_TOUCH:        ctrl_[0].btn_b_touch = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_MENU_CLICK:     ctrl_[0].btn_menu = v.value > 0.5f; dirty[0] = true; break;
 					case id::LEFT_SYSTEM_CLICK:   ctrl_[0].btn_system = v.value > 0.5f; dirty[0] = true; break;
 
 					case id::RIGHT_TRIGGER_VALUE: ctrl_[1].trigger = v.value; dirty[1] = true; break;
 					case id::RIGHT_TRIGGER_CLICK: ctrl_[1].trigger_click = v.value > 0.5f; dirty[1] = true; break;
+					case id::RIGHT_TRIGGER_TOUCH: ctrl_[1].trigger_touch = v.value > 0.5f; dirty[1] = true; break;
 					case id::RIGHT_SQUEEZE_VALUE: ctrl_[1].squeeze = v.value; dirty[1] = true; break;
 					case id::RIGHT_SQUEEZE_CLICK: ctrl_[1].squeeze_click = v.value > 0.5f; dirty[1] = true; break;
+					case id::RIGHT_SQUEEZE_TOUCH: ctrl_[1].squeeze_touch = v.value > 0.5f; dirty[1] = true; break;
 					case id::RIGHT_THUMBSTICK_X:  ctrl_[1].thumbstick_x = v.value; dirty[1] = true; break;
 					case id::RIGHT_THUMBSTICK_Y:  ctrl_[1].thumbstick_y = v.value; dirty[1] = true; break;
 					case id::RIGHT_THUMBSTICK_CLICK: ctrl_[1].thumbstick_click = v.value > 0.5f; dirty[1] = true; break;
 					case id::RIGHT_THUMBSTICK_TOUCH: ctrl_[1].thumbstick_touch = v.value > 0.5f; dirty[1] = true; break;
+					case id::RIGHT_THUMBREST_TOUCH: ctrl_[1].thumbrest_touch = v.value > 0.5f; dirty[1] = true; break;
 					case id::A_CLICK:             ctrl_[1].btn_a = v.value > 0.5f; dirty[1] = true; break;
+					case id::A_TOUCH:             ctrl_[1].btn_a_touch = v.value > 0.5f; dirty[1] = true; break;
 					case id::B_CLICK:             ctrl_[1].btn_b = v.value > 0.5f; dirty[1] = true; break;
+					case id::B_TOUCH:             ctrl_[1].btn_b_touch = v.value > 0.5f; dirty[1] = true; break;
 					case id::RIGHT_MENU_CLICK:    ctrl_[1].btn_menu = v.value > 0.5f; dirty[1] = true; break;
 					case id::RIGHT_SYSTEM_CLICK:  ctrl_[1].btn_system = v.value > 0.5f; dirty[1] = true; break;
 					default: break;

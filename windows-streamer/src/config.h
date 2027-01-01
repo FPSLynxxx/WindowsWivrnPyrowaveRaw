@@ -38,6 +38,7 @@ struct StreamerConfig
 	uint32_t max_total_mbps = 520;    // Max combined Peripheral + RAW Fovea Wi-Fi budget (Mbps)
 	bool dynamic_bitrate = true;      // Dynamic Wi-Fi congestion backoff on RTT/feedback spikes
 	bool adaptive_prediction = true;  // Adaptive motion-to-photon pose prediction from live RTT
+	bool vrcft_passthrough = true;    // Babble-Frame-Runtime OSC relay (UDP 9759->8888) + Eye-Gaze VRCFT bridge
 	bool hdr_10bit = false;           // 10-bit HDR input handling (R10G10B10A2)
 	bool perf_overlay = false;        // Deprecated
 	bool fovea_rgb444 = true;         // True 24-bit raw RGB 4:4:4 fovea (zero chroma subsampling)
