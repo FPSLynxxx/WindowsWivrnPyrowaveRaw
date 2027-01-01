@@ -5,6 +5,10 @@
     "show_without_hmd": true,
     "values": [
       {
+        "name": "/settings/driver_wivrn_pyrowave/*",
+        "type": "wildcard"
+      },
+      {
         "name": "/settings/driver_wivrn_pyrowave/live_status",
         "type": "string",
         "control": "label",
