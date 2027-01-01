@@ -103,6 +103,17 @@ private:
 	std::atomic<bool> user_present_{true};
 	mutable std::mutex telemetry_mtx_;
 	BatteryState battery_[3]{};
+	struct CachedEyeView
+	{
+		float pos[3] = {};
+		float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // x, y, z, w (OpenXR order)
+		float angle_left = -0.8f;
+		float angle_right = 0.8f;
+		float angle_up = 0.8f;
+		float angle_down = -0.8f;
+	};
+	bool has_cached_views_ = false;
+	CachedEyeView cached_views_[2]{};
 	uint32_t eye_width_ = 2160;
 	uint32_t eye_height_ = 2160;
 	ControllerState ctrl_[2]{};

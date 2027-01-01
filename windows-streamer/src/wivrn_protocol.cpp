@@ -478,9 +478,27 @@ void WiVRnProtocolSession::run_receive_loop(
 		else if (std::holds_alternative<wivrn::from_headset::tracking>(pkt))
 		{
 			const auto & tr = std::get<wivrn::from_headset::tracking>(pkt);
-			// Extract per-eye asymmetric FOV tangents & IPD
+			// Extract per-eye asymmetric FOV tangents, IPD, and exact OpenXR per-eye poses/FOVs
 			if (tr.views.size() >= 2)
 			{
+				{
+					std::lock_guard<std::mutex> lk(telemetry_mtx_);
+					for (int e = 0; e < 2; ++e)
+					{
+						cached_views_[e].pos[0] = tr.views[e].pose.position.x;
+						cached_views_[e].pos[1] = tr.views[e].pose.position.y;
+						cached_views_[e].pos[2] = tr.views[e].pose.position.z;
+						cached_views_[e].quat[0] = tr.views[e].pose.orientation.x;
+						cached_views_[e].quat[1] = tr.views[e].pose.orientation.y;
+						cached_views_[e].quat[2] = tr.views[e].pose.orientation.z;
+						cached_views_[e].quat[3] = tr.views[e].pose.orientation.w;
+						cached_views_[e].angle_left = tr.views[e].fov.angleLeft;
+						cached_views_[e].angle_right = tr.views[e].fov.angleRight;
+						cached_views_[e].angle_up = tr.views[e].fov.angleUp;
+						cached_views_[e].angle_down = tr.views[e].fov.angleDown;
+					}
+					has_cached_views_ = true;
+				}
 				for (int e = 0; e < 2; ++e)
 				{
 					cur_pose.eye_tangents[e][0] = std::abs(std::tan(tr.views[e].fov.angleLeft));
@@ -743,14 +761,58 @@ bool WiVRnProtocolSession::send_video_frame(
 		{
 			wivrn::to_headset::video_stream_data_shard::view_info_t vi{};
 			vi.display_time = now_ns + 11'000'000;
+			bool use_cached = false;
+			CachedEyeView cv[2]{};
+			{
+				std::lock_guard<std::mutex> tlk(telemetry_mtx_);
+				if (has_cached_views_)
+				{
+					use_cached = true;
+					cv[0] = cached_views_[0];
+					cv[1] = cached_views_[1];
+				}
+			}
+			const float hw = pose.quat[0], hx = pose.quat[1], hy = pose.quat[2], hz = pose.quat[3];
 			for (int e = 0; e < 2; ++e)
 			{
-				vi.pose[e].position = {pose.pos[0], pose.pos[1], pose.pos[2]};
-				vi.pose[e].orientation = {pose.quat[1], pose.quat[2], pose.quat[3], pose.quat[0]};
-				vi.fov[e].angleLeft = -std::atan(pose.eye_tangents[e][0] > 0.1f ? pose.eye_tangents[e][0] : 1.0f);
-				vi.fov[e].angleRight = std::atan(pose.eye_tangents[e][1] > 0.1f ? pose.eye_tangents[e][1] : 1.0f);
-				vi.fov[e].angleUp = std::atan(pose.eye_tangents[e][2] > 0.1f ? pose.eye_tangents[e][2] : 1.0f);
-				vi.fov[e].angleDown = -std::atan(pose.eye_tangents[e][3] > 0.1f ? pose.eye_tangents[e][3] : 1.0f);
+				// Compose head world pose * head-local eye pose (tr.views[e].pose is in XR_REFERENCE_SPACE_TYPE_VIEW)
+				const float lx = use_cached ? cv[e].pos[0] : ((e == 0 ? -0.5f : 0.5f) * (pose.ipd_meters > 0.04f ? pose.ipd_meters : 0.063f));
+				const float ly = use_cached ? cv[e].pos[1] : 0.0f;
+				const float lz = use_cached ? cv[e].pos[2] : 0.0f;
+				const float tx = 2.0f * (hy * lz - hz * ly);
+				const float ty = 2.0f * (hz * lx - hx * lz);
+				const float tz = 2.0f * (hx * ly - hy * lx);
+				vi.pose[e].position = {
+				        pose.pos[0] + lx + hw * tx + (hy * tz - hz * ty),
+				        pose.pos[1] + ly + hw * ty + (hz * tx - hx * tz),
+				        pose.pos[2] + lz + hw * tz + (hx * ty - hy * tx),
+				};
+
+				const float qx = use_cached ? cv[e].quat[0] : 0.0f;
+				const float qy = use_cached ? cv[e].quat[1] : 0.0f;
+				const float qz = use_cached ? cv[e].quat[2] : 0.0f;
+				const float qw = use_cached ? cv[e].quat[3] : 1.0f;
+				vi.pose[e].orientation = {
+				        hw * qx + hx * qw + hy * qz - hz * qy,
+				        hw * qy - hx * qz + hy * qw + hz * qx,
+				        hw * qz + hx * qy - hy * qx + hz * qw,
+				        hw * qw - hx * qx - hy * qy - hz * qz,
+				};
+
+				if (use_cached)
+				{
+					vi.fov[e].angleLeft = cv[e].angle_left;
+					vi.fov[e].angleRight = cv[e].angle_right;
+					vi.fov[e].angleUp = cv[e].angle_up;
+					vi.fov[e].angleDown = cv[e].angle_down;
+				}
+				else
+				{
+					vi.fov[e].angleLeft = -std::atan(pose.eye_tangents[e][0] > 0.1f ? pose.eye_tangents[e][0] : 1.0f);
+					vi.fov[e].angleRight = std::atan(pose.eye_tangents[e][1] > 0.1f ? pose.eye_tangents[e][1] : 1.0f);
+					vi.fov[e].angleUp = std::atan(pose.eye_tangents[e][2] > 0.1f ? pose.eye_tangents[e][2] : 1.0f);
+					vi.fov[e].angleDown = -std::atan(pose.eye_tangents[e][3] > 0.1f ? pose.eye_tangents[e][3] : 1.0f);
+				}
 				// Uniform 1:1 foveation grid (odd-length vector required by WiVRn stream_defoveator)
 				vi.foveation[e].x = {static_cast<uint16_t>(eye_width_)};
 				vi.foveation[e].y = {static_cast<uint16_t>(eye_height_)};
