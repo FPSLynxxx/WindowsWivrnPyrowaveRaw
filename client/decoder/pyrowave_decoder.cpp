@@ -148,7 +148,7 @@ pyrowave_decoder::pyrowave_decoder(
         std::weak_ptr<scenes::stream> scene,
         shard_accumulator * accumulator) :
         device(device),
-        bit_depth(description.bit_depth == 10 ? 10 : 8),
+        bit_depth(8),
         ycbcr_conversion(stream_index == 2
                                  ? nullptr
                                  : vk::raii::SamplerYcbcrConversion(
@@ -691,7 +691,7 @@ void pyrowave_decoder::frame_completed(
 				const uint16_t bw = std::min<uint16_t>(3, std::min(fw, fh) / 4);
 				for (uint16_t r = 0; r < fh; ++r)
 				{
-					uint8_t * yrow = dst_y + size_t(fy + r) * extent.width + fx;
+					uint8_t * yrow = dst_mapped + size_t(fy + r) * extent.width + fx;
 					if (r < bw || r >= fh - bw)
 					{
 						std::memset(yrow, 215, fw);

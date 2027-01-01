@@ -55,8 +55,8 @@ private:
 	std::weak_ptr<scenes::stream> weak_scene;
 	shard_accumulator * accumulator;
 
-	pyrowave_device pw_device = nullptr;
-	pyrowave_decoder pw_decoder = nullptr;
+	::pyrowave_device pw_device = nullptr;
+	::pyrowave_decoder pw_decoder = nullptr;
 
 	uint64_t current_frame = 0;
 	std::vector<uint8_t> frame_bytes;
