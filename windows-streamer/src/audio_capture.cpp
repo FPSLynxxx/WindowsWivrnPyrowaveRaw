@@ -153,8 +153,8 @@ void WasapiLoopbackCapture::thread_main(PcmCallback cb)
 	const uint32_t src_ch = std::max<uint32_t>(1, wf->nChannels);
 
 	std::vector<int16_t> out_pcm;
-	// Chunk to ~240 stereo frames (~5 ms @ 48 kHz = 960 bytes) so each packet fits comfortably in 1 UDP datagram
-	constexpr size_t kMaxFramesPerPkt = 240;
+	// Chunk to 320 stereo frames (1280 bytes) so each packet fits cleanly in 1 UDP datagram with 25% fewer packets/sec
+	constexpr size_t kMaxFramesPerPkt = 320;
 
 	while (running_)
 	{

@@ -23,9 +23,9 @@
         "text": "One-click streaming profile. Choose Custom to unlock manual bitrate and fovea size sliders.",
         "explainer": "Choose a tuned preset or select Custom to unlock manual Bitrate and RAW Fovea Size sliders.",
         "options": [
-          { "value": 0, "label": "Low Latency (120 Mbps / 192 px)" },
-          { "value": 1, "label": "Balanced (180 Mbps / 256 px)" },
-          { "value": 2, "label": "Ultra (300 Mbps / 320 px)" },
+          { "value": 0, "label": "Low Latency (100 Mbps / 128 px)" },
+          { "value": 1, "label": "Balanced (120 Mbps / 192 px)" },
+          { "value": 2, "label": "Ultra (220 Mbps / 256 px)" },
           { "value": 3, "label": "Custom (Manual Sliders)" }
         ]
       },
@@ -52,7 +52,7 @@
             "name": "/settings/driver_wivrn_pyrowave/fovea_raw_size",
             "type": "int",
             "control": "slider",
-            "label": "RAW Fovea Size (px — lossless center, def: 256)",
+            "label": "RAW Fovea Size (px — lossless center, def: 192)",
             "text": "Width and height in pixels of the uncompressed, bit-exact lossless fovea square centered on your gaze.",
             "min": 128,
             "max": 512,
@@ -182,8 +182,10 @@
         "requires_restart": true,
         "options": [
           { "value": 72.0, "label": "72 Hz" },
+          { "value": 80.0, "label": "80 Hz" },
           { "value": 90.0, "label": "90 Hz" },
-          { "value": 120.0, "label": "120 Hz" }
+          { "value": 120.0, "label": "120 Hz" },
+          { "value": 144.0, "label": "144 Hz" }
         ]
       },
       {
@@ -198,8 +200,8 @@
             "name": "/settings/driver_wivrn_pyrowave/max_total_mbps",
             "type": "int",
             "control": "slider",
-            "label": "Max Total Wi-Fi Bandwidth (Mbps — def: 520)",
-            "min": 200,
+            "label": "Max Total Wi-Fi Bandwidth (Mbps — def: 260)",
+            "min": 80,
             "max": 900,
             "step": 20,
             "decimals": 0

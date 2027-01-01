@@ -115,7 +115,8 @@ bool NetTransport::start(uint16_t port, bool tcp_only)
 	char hexbuf[32]{};
 	std::snprintf(hexbuf, sizeof(hexbuf), "%016llx", static_cast<unsigned long long>(proto_ver));
 	const bool mdns_ok = mdns_ && mdns_->start(port_, proto_ver);
-	net_log("Listening TCP+UDP :" + std::to_string(port_) + " | WiVRn protocol=" + hexbuf +
+	net_log(std::string(tcp_only_ ? "Listening TCP-ONLY :" : "Listening TCP+UDP :") + std::to_string(port_) +
+	        " | WiVRn protocol=" + hexbuf +
 	        " | mDNS _wivrn._tcp=" + (mdns_ok ? "OK" : "FAILED"));
 
 	worker_ = std::thread(&NetTransport::accept_loop, this);
@@ -142,7 +143,10 @@ void NetTransport::stop()
 			s = ~uintptr_t(0);
 		}
 	};
-	close_s(client_tcp_);
+	{
+		std::lock_guard<std::mutex> lock(send_mtx_);
+		close_s(client_tcp_);
+	}
 	close_s(listen_sock_);
 	close_s(udp_sock_);
 	if (worker_.joinable())

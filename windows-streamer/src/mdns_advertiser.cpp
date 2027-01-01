@@ -200,6 +200,10 @@ void MdnsAdvertiser::send_announcement(uintptr_t sock_val)
 	mcast.sin_port = htons(5353);
 	inet_pton(AF_INET, "224.0.0.251", &mcast.sin_addr);
 
+	size_t direct_count = 0, lan_count = 0;
+	for (const auto & a: adapters)
+		(a.is_wireless_or_usb ? direct_count : lan_count)++;
+
 	for (size_t idx = 0; idx < adapters.size(); ++idx)
 	{
 		const uint32_t ipv4_net = adapters[idx].ipv4_net;
@@ -215,10 +219,22 @@ void MdnsAdvertiser::send_announcement(uintptr_t sock_val)
 		std::string inst = instance_name_;
 		if (adapters.size() > 1)
 		{
+			char tag[48]{};
 			if (adapters[idx].is_wireless_or_usb)
-				inst += " [Direct]";
+			{
+				if (direct_count > 1)
+					std::snprintf(tag, sizeof(tag), " [Direct .%u.%u]", b3, b4);
+				else
+					std::snprintf(tag, sizeof(tag), " [Direct]");
+			}
 			else
-				inst += " [LAN]";
+			{
+				if (lan_count > 1)
+					std::snprintf(tag, sizeof(tag), " [LAN .%u.%u]", b3, b4);
+				else
+					std::snprintf(tag, sizeof(tag), " [LAN]");
+			}
+			inst += tag;
 		}
 		const std::string full_service = inst + "." + service_type;
 

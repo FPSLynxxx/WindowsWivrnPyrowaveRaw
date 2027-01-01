@@ -60,10 +60,13 @@ void VrcftOscBridge::stop()
 	}
 	if (thread_.joinable())
 		thread_.join();
-	if (tx_sock_ != ~uintptr_t(0))
 	{
-		closesocket(static_cast<SOCKET>(tx_sock_));
-		tx_sock_ = ~uintptr_t(0);
+		std::lock_guard<std::mutex> lk(tx_mtx_);
+		if (tx_sock_ != ~uintptr_t(0))
+		{
+			closesocket(static_cast<SOCKET>(tx_sock_));
+			tx_sock_ = ~uintptr_t(0);
+		}
 	}
 }
 

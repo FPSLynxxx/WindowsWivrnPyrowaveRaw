@@ -105,7 +105,7 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.enable_haptics = read_b("enable_haptics", c.enable_haptics);
 	c.haptic_strength = std::clamp(read_f("haptic_strength", c.haptic_strength), 0.1f, 1.5f);
 	c.auto_bandwidth_guard = read_b("auto_bandwidth_guard", c.auto_bandwidth_guard);
-	c.max_total_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("max_total_mbps", c.max_total_mbps), 200, 900));
+	c.max_total_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("max_total_mbps", c.max_total_mbps), 80, 900));
 	c.dynamic_bitrate = read_b("dynamic_bitrate", c.dynamic_bitrate);
 	c.adaptive_prediction = read_b("adaptive_prediction", c.adaptive_prediction);
 	c.vrcft_passthrough = read_b("vrcft_passthrough", c.vrcft_passthrough);
