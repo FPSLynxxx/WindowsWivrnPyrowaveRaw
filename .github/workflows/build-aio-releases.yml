@@ -22,11 +22,13 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Vulkan SDK
-        uses: humbletim/setup-vulkan-sdk@v1.2.0
-        with:
-          vulkan-query-version: latest
-          vulkan-components: Vulkan-Headers,Vulkan-Loader,shaderc
+      - name: Install Vulkan SDK (LunarG Direct)
+        shell: pwsh
+        run: |
+          curl.exe -fsSL -o vulkan-sdk.exe "https://sdk.lunarg.com/sdk/download/latest/windows/vulkan-sdk.exe"
+          Start-Process -FilePath ".\vulkan-sdk.exe" -ArgumentList "--root C:\VulkanSDK --accept-licenses --default-answer --confirm-command install" -Wait -NoNewWindow
+          "VULKAN_SDK=C:\VulkanSDK" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "C:\VulkanSDK\Bin" | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
 
       - name: Configure & Build Windows SteamVR Streamer
         shell: cmd
@@ -61,7 +63,7 @@ jobs:
 
   linux-server-aio:
     name: Linux Server AIO (x86_64)
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -114,7 +116,7 @@ jobs:
         with:
           submodules: recursive
 
-      - name: Install Build Dependencies
+      - name: Install Build Dependencies & Vulkan 1.4 Headers + KTX
         run: |
           sudo apt-get update
           sudo apt-get install -y \
@@ -124,6 +126,11 @@ jobs:
             libswscale-dev librsvg2-bin gettext libcurl4-openssl-dev \
             libfontconfig-dev libpipewire-0.3-dev libwayland-dev libxrandr-dev \
             nlohmann-json3-dev libglm-dev libcli11-dev libboost-locale-dev
+          git clone --depth 1 --branch v1.4.309 https://github.com/KhronosGroup/Vulkan-Headers.git /tmp/vk-headers
+          cmake -S /tmp/vk-headers -B /tmp/vk-headers/build -DCMAKE_INSTALL_PREFIX=/usr
+          sudo cmake --install /tmp/vk-headers/build
+          curl -fsSL -o /tmp/ktx.deb "https://github.com/KhronosGroup/KTX-Software/releases/download/v4.4.2/KTX-Software-4.4.2-Linux-aarch64.deb"
+          sudo dpkg -i /tmp/ktx.deb || sudo apt-get install -f -y
 
       - name: Configure & Build Steam Frame ARM64 Client (PyroWave)
         run: |
@@ -134,7 +141,8 @@ jobs:
             -DWIVRN_BUILD_DASHBOARD=OFF \
             -DWIVRN_USE_PYROWAVE=ON \
             -DWIVRN_USE_SYSTEM_OPENXR=OFF \
-            -DWIVRN_USE_SYSTEM_BOOST=OFF
+            -DWIVRN_USE_SYSTEM_BOOST=OFF \
+            -DWIVRN_COMPRESS_GLB=OFF
           cmake --build build-client --parallel
 
       - name: Package Steam Frame ARM64 AIO Tarball
