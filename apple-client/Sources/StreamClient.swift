@@ -216,7 +216,8 @@ final class StreamClient: ObservableObject {
                     udpFd = -1
                 }
             }
-            lock.withLock { $0.udpFd = udpFd }
+            let finalUdpFd = udpFd
+            lock.withLock { $0.udpFd = finalUdpFd }
         }
 
         // 2. Connect TCP control socket to PC

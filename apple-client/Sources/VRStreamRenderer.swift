@@ -1,6 +1,7 @@
 import ARKit
 import CompositorServices
 import Metal
+import SwiftUI
 import simd
 
 struct StreamLayerConfiguration: CompositorLayerConfiguration {
@@ -64,15 +65,14 @@ final class VRStreamRenderer {
         self.pipelineState = pso
 
         for eye in 0..<2 {
-            var err: NSError?
-            decoders[eye] = PyroWaveAVPDecoder(
-                device: device,
-                width: eyeWidth,
-                height: eyeHeight,
-                error: &err
-            )
-            if let err {
-                print("[PyroWaveAVP] Eye \(eye) decoder init error: \(err.localizedDescription)")
+            do {
+                decoders[eye] = try PyroWaveAVPDecoder(
+                    device: device,
+                    width: eyeWidth,
+                    height: eyeHeight
+                )
+            } catch {
+                print("[PyroWaveAVP] Eye \(eye) decoder init error: \(error.localizedDescription)")
             }
         }
     }
