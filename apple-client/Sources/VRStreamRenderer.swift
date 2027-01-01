@@ -52,7 +52,7 @@ final class VRStreamRenderer {
 
         guard let queue = device.makeCommandQueue(),
               let library = device.makeDefaultLibrary(),
-              let vfn = library.makeFunction(name: "fullscreenVertex"),
+              let vfn = library.makeFunction(name: "eyeQuadVertex"),
               let ffn = library.makeFunction(name: "compositeEyeFragment")
         else {
             return nil
@@ -264,13 +264,14 @@ final class VRStreamRenderer {
             if renderTick == 1 {
                 let t = view.tangents
                 let ex = view.transform.columns.3.x
+                let r0 = view.transform.columns.0
                 if #available(visionOS 2.0, *) {
                     let p = drawable.computeProjection(viewIndex: viewIdx)
                     let tanR = (1.0 + p.columns.2.x) / max(p.columns.0.x, 1e-4)
                     let tanL = (1.0 - p.columns.2.x) / max(p.columns.0.x, 1e-4)
                     let tanT = (1.0 + p.columns.2.y) / max(p.columns.1.y, 1e-4)
                     let tanB = (1.0 - p.columns.2.y) / max(p.columns.1.y, 1e-4)
-                    AVPLogger.shared.log("view[\(viewIdx)] staticTan=(\(String(format: "%.3f,%.3f,%.3f,%.3f", t.x, t.y, t.z, t.w))) projTan=(\(String(format: "%.3f,%.3f,%.3f,%.3f", tanL, tanR, tanT, tanB))) eyeX=\(String(format: "%.4f", ex))")
+                    AVPLogger.shared.log("view[\(viewIdx)] projTan=(\(String(format: "%.3f,%.3f,%.3f,%.3f", tanL, tanR, tanT, tanB))) eyeX=\(String(format: "%.4f", ex)) r0=(\(String(format: "%.3f,%.3f,%.3f", r0.x, r0.y, r0.z)))")
                 } else {
                     AVPLogger.shared.log("view[\(viewIdx)] tangents=(\(String(format: "%.3f,%.3f,%.3f,%.3f", t.x, t.y, t.z, t.w))) eyeX=\(String(format: "%.4f", ex))")
                 }
@@ -296,21 +297,54 @@ final class VRStreamRenderer {
             enc.setRenderPipelineState(pipelineState)
             enc.setDepthStencilState(depthState)
 
+            let projMatrix: simd_float4x4
             let vt: SIMD4<Float>
             if #available(visionOS 2.0, *) {
-                let p = drawable.computeProjection(viewIndex: viewIdx)
-                if abs(p.columns.0.x) > 1e-4 && abs(p.columns.1.y) > 1e-4 {
-                    let tanR = (1.0 + p.columns.2.x) / p.columns.0.x
-                    let tanL = (1.0 - p.columns.2.x) / p.columns.0.x
-                    let tanT = (1.0 + p.columns.2.y) / p.columns.1.y
-                    let tanB = (1.0 - p.columns.2.y) / p.columns.1.y
+                projMatrix = drawable.computeProjection(viewIndex: viewIdx)
+                if abs(projMatrix.columns.0.x) > 1e-4 && abs(projMatrix.columns.1.y) > 1e-4 {
+                    let tanR = (1.0 + projMatrix.columns.2.x) / projMatrix.columns.0.x
+                    let tanL = (1.0 - projMatrix.columns.2.x) / projMatrix.columns.0.x
+                    let tanT = (1.0 + projMatrix.columns.2.y) / projMatrix.columns.1.y
+                    let tanB = (1.0 - projMatrix.columns.2.y) / projMatrix.columns.1.y
                     vt = SIMD4<Float>(abs(tanL), abs(tanR), abs(tanT), abs(tanB))
                 } else {
                     vt = view.tangents
                 }
             } else {
                 vt = view.tangents
+                projMatrix = matrix_identity_float4x4
             }
+
+            // Build exact 3D quad MVP = computeProjection * R_view^-1 * R_cur^-1 * R_frame
+            // Handles Vision Pro eye canting + hardware perspective-correct ATW + exact reverse-Z depth
+            var viewRot = simd_float3x3(
+                SIMD3<Float>(view.transform.columns.0.x, view.transform.columns.0.y, view.transform.columns.0.z),
+                SIMD3<Float>(view.transform.columns.1.x, view.transform.columns.1.y, view.transform.columns.1.z),
+                SIMD3<Float>(view.transform.columns.2.x, view.transform.columns.2.y, view.transform.columns.2.z)
+            )
+            var frameRot = simd_float3x3(currentHeadQuat)
+            if let dec = decoders[eye], (dec.lastFoveaRect.frameFlags & 8) != 0 {
+                let fq = simd_quatf(
+                    ix: dec.lastFoveaRect.frameQuatX,
+                    iy: dec.lastFoveaRect.frameQuatY,
+                    iz: dec.lastFoveaRect.frameQuatZ,
+                    r: dec.lastFoveaRect.frameQuatW
+                )
+                if simd_length(fq.vector) > 0.5 {
+                    frameRot = simd_float3x3(simd_normalize(fq))
+                }
+            }
+            let curRot = simd_float3x3(currentHeadQuat)
+            let mvRot = viewRot.transpose * curRot.transpose * frameRot
+            let mv4 = simd_float4x4(
+                SIMD4<Float>(mvRot.columns.0, 0),
+                SIMD4<Float>(mvRot.columns.1, 0),
+                SIMD4<Float>(mvRot.columns.2, 0),
+                SIMD4<Float>(0, 0, 0, 1)
+            )
+            var vtxUniforms = PyroWaveQuadVertexUniforms(mvp: projMatrix * mv4, tangents: vt)
+            enc.setVertexBytes(&vtxUniforms, length: MemoryLayout<PyroWaveQuadVertexUniforms>.size, index: 0)
+
             if let dec = decoders[eye],
                let pY = dec.periphY,
                let pCb = dec.periphCb,
@@ -348,7 +382,7 @@ final class VRStreamRenderer {
                 enc.setFragmentBytes(&empty, length: MemoryLayout<PyroWaveFoveaRect>.size, index: 0)
             }
 
-            enc.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+            enc.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4)
             enc.endEncoding()
         }
 

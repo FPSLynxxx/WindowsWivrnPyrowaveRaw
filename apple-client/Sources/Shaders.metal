@@ -28,26 +28,37 @@ struct FoveaUniforms {
     float pad2;
 };
 
+struct QuadVertexUniforms {
+    float4x4 mvp;
+    float4 tangents; // (tanL, tanR, tanT, tanB)
+};
+
 struct VertexOut {
     float4 position [[position]];
     float2 uv;
 };
 
-// Full-screen triangle (vertex_id 0, 1, 2)
-vertex VertexOut fullscreenVertex(uint vid [[vertex_id]]) {
-    float2 pos[3] = {
-        float2(-1.0, -1.0),
-        float2( 3.0, -1.0),
-        float2(-1.0,  3.0)
+// 3D eye quad at z = -10 m sized to SteamVR's exact asymmetric tangents,
+// projected through computeProjection * R_view^-1 * R_cur^-1 * R_frame
+// (exact perspective-correct ATW + Vision Pro eye canting + reverse-Z depth)
+vertex VertexOut eyeQuadVertex(
+    uint vid [[vertex_id]],
+    constant QuadVertexUniforms &v [[buffer(0)]]
+) {
+    constexpr float kDist = 10.0;
+    float2 uvs[4] = {
+        float2(0.0, 0.0), // top-left
+        float2(1.0, 0.0), // top-right
+        float2(0.0, 1.0), // bottom-left
+        float2(1.0, 1.0)  // bottom-right
     };
-    float2 uv[3] = {
-        float2(0.0, 1.0),
-        float2(2.0, 1.0),
-        float2(0.0, -1.0)
-    };
+    float2 uv = uvs[vid];
+    float x = (uv.x < 0.5) ? (-v.tangents.x * kDist) : (v.tangents.y * kDist);
+    float y = (uv.y < 0.5) ? ( v.tangents.z * kDist) : (-v.tangents.w * kDist);
+
     VertexOut out;
-    out.position = float4(pos[vid], 0.05, 1.0);
-    out.uv = uv[vid];
+    out.position = v.mvp * float4(x, y, -kDist, 1.0);
+    out.uv = uv;
     return out;
 }
 
@@ -93,34 +104,8 @@ fragment float4 compositeEyeFragment(
         return float4(bg, 1.0);
     }
 
-    // Compute view ray on -Z=1 plane for this pixel using Vision Pro's calibrated asymmetric tangents
-    float tanX = mix(-u.tanLeft, u.tanRight, in.uv.x);
-    float tanY = mix(u.tanTop, -u.tanBottom, in.uv.y);
-
-    // GPU Rotational Asynchronous Timewarp (ATW): counter-rotate view ray by conj(q_frame) * q_cur
-    if ((u.frameFlags & 8u) != 0u) {
-        float4 qFrame = float4(u.frameQuatX, u.frameQuatY, u.frameQuatZ, u.frameQuatW);
-        float4 qCur   = float4(u.curQuatX, u.curQuatY, u.curQuatZ, u.curQuatW);
-        float4 qFrameConj = float4(-qFrame.xyz, qFrame.w);
-        float4 qDelta = normalize(quatMul(qFrameConj, qCur));
-        float3 rayFrame = quatRotate(qDelta, normalize(float3(tanX, tanY, -1.0)));
-        if (rayFrame.z >= -0.02) {
-            return float4(0.0, 0.0, 0.0, 1.0);
-        }
-        float invZ = 1.0 / (-rayFrame.z);
-        tanX = rayFrame.x * invZ;
-        tanY = rayFrame.y * invZ;
-    }
-
-    float2 srcUV;
-    if ((u.frameFlags & 1u) != 0u) {
-        srcUV = float2((tanX + u.tanLeft) / max(u.tanLeft + u.tanRight, 1e-4),
-                       (u.tanTop - tanY) / max(u.tanTop + u.tanBottom, 1e-4));
-    } else {
-        srcUV = float2((tanX / u.srcTan) * 0.5 + 0.5,
-                       (-tanY / u.srcTan) * 0.5 + 0.5);
-    }
-
+    // Perspective-correct UV directly from eyeQuadVertex (already ATW-rotated & cant-corrected)
+    float2 srcUV = in.uv;
     if (srcUV.x < 0.0 || srcUV.x > 1.0 || srcUV.y < 0.0 || srcUV.y > 1.0) {
         return float4(0.0, 0.0, 0.0, 1.0);
     }

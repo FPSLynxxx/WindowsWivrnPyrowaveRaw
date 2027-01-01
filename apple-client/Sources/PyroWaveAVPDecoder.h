@@ -2,8 +2,14 @@
 
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#import <simd/simd.h>
 
 NS_ASSUME_NONNULL_BEGIN
+
+typedef struct PyroWaveQuadVertexUniforms {
+    simd_float4x4 mvp;
+    simd_float4 tangents; // (tanL, tanR, tanT, tanB)
+} PyroWaveQuadVertexUniforms;
 
 typedef struct PyroWaveFoveaRect {
     uint32_t fx;
