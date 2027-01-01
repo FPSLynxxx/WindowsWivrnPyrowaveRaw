@@ -22,6 +22,7 @@
 #include "application.h"
 #include "configuration.h"
 #include "constants.h"
+#include "decoder/pyrowave_decoder.h"
 #include "gui_common.h"
 #include "gui_settings.h"
 #include "imgui.h"
@@ -201,6 +202,24 @@ void scenes::stream::gui_performance_metrics()
 	ImPlot::PushStyleColor(ImPlotCol_AxisBg, IM_COL32(0, 0, 0, 0));
 	ImPlot::PushStyleColor(ImPlotCol_AxisBgActive, IM_COL32(0, 0, 0, 0));
 	ImPlot::PushStyleColor(ImPlotCol_AxisBgHovered, IM_COL32(0, 0, 0, 0));
+
+#if WIVRN_USE_PYROWAVE
+	{
+		const auto pw = wivrn::pyrowave_decoder::get_live_stats();
+		if (pw.frames_decoded > 0)
+		{
+			const uint64_t total_f = pw.frames_decoded + pw.frames_dropped;
+			const float drop_pct = total_f ? (100.0f * float(pw.frames_dropped) / float(total_f)) : 0.0f;
+			ImGui::Text("PyroWave: %.2f ms dec | Drop: %.2f%% | Periph: %.0f Mbps | RAW Fovea: %.0f Mbps%s%s",
+			            pw.decode_ms,
+			            drop_pct,
+			            pw.periph_mbps,
+			            pw.raw_fovea_mbps,
+			            pw.rgb444 ? " [RGB444]" : " [NV12]",
+			            pw.warped ? " [Warp]" : "");
+		}
+	}
+#endif
 
 	int n = 0;
 	for (const auto & [title, subplots, unit]: plots)

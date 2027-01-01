@@ -64,11 +64,26 @@ private:
 	// Scratch planar chroma buffers for interleaving YUV420P -> NV12 / YUV420P10 -> P010
 	std::vector<uint8_t> scratch_cb_8;
 	std::vector<uint8_t> scratch_cr_8;
+	std::vector<uint8_t> scratch_unwarp_y;
+	std::vector<uint8_t> scratch_unwarp_cb;
+	std::vector<uint8_t> scratch_unwarp_cr;
 	std::vector<uint16_t> scratch_y_10;
 	std::vector<uint16_t> scratch_cb_10;
 	std::vector<uint16_t> scratch_cr_10;
 
 public:
+	struct live_stats
+	{
+		float decode_ms = 0.0f;
+		uint64_t frames_decoded = 0;
+		uint64_t frames_dropped = 0;
+		float periph_mbps = 0.0f;
+		float raw_fovea_mbps = 0.0f;
+		bool rgb444 = false;
+		bool warped = false;
+	};
+	static live_stats get_live_stats();
+
 	pyrowave_decoder(vk::raii::Device & device,
 	                 vk::raii::PhysicalDevice & physical_device,
 	                 uint32_t vk_queue_family_index,

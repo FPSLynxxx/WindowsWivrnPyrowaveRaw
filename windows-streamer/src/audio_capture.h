@@ -38,4 +38,30 @@ private:
 	uint8_t channels_ = 2;
 };
 
+/// Plays incoming headset microphone PCM (16-bit mono/stereo) into a Windows virtual
+/// audio cable render endpoint (e.g. VB-Cable / VoiceMeeter Input) if installed,
+/// so VRChat / Discord / SteamVR receive the Steam Frame's microphone without speaker echo.
+class WasapiVirtualMicSink
+{
+public:
+	WasapiVirtualMicSink() = default;
+	~WasapiVirtualMicSink();
+
+	bool start(uint32_t sample_rate, uint8_t channels);
+	void push_pcm(std::span<const uint8_t> pcm_s16le);
+	void stop();
+	bool is_active() const { return active_.load(); }
+
+private:
+	std::atomic<bool> active_{false};
+	void * client_ = nullptr;
+	void * render_ = nullptr;
+	void * device_ = nullptr;
+	void * enumerator_ = nullptr;
+	uint32_t buf_frames_ = 0;
+	uint8_t src_channels_ = 1;
+	uint8_t dst_channels_ = 2;
+	bool dst_float_ = true;
+};
+
 } // namespace wivrn_win

@@ -41,11 +41,13 @@ NetTransport::NetTransport()
 	mdns_ = std::make_unique<MdnsAdvertiser>();
 	wivrn_ = std::make_unique<WiVRnProtocolSession>();
 	audio_cap_ = std::make_unique<WasapiLoopbackCapture>();
+	mic_sink_ = std::make_unique<WasapiVirtualMicSink>();
 }
 
 NetTransport::~NetTransport()
 {
 	stop();
+	mic_sink_.reset();
 	audio_cap_.reset();
 	wivrn_.reset();
 	mdns_.reset();
@@ -129,6 +131,8 @@ void NetTransport::stop()
 		mdns_->stop();
 	if (audio_cap_)
 		audio_cap_->stop();
+	if (mic_sink_)
+		mic_sink_->stop();
 	if (wivrn_)
 		wivrn_->close();
 	auto close_s = [](uintptr_t & s) {
@@ -217,6 +221,14 @@ void NetTransport::accept_loop()
 				        " gaze=" + (info.eye_gaze_supported ? "1" : "0") +
 				        " speaker=" + (info.speaker_supported ? "1" : "0"));
 
+				bool mic_started = false;
+				if (info.mic_supported && mic_sink_)
+				{
+					mic_started = mic_sink_->start(48000, 1);
+					if (mic_started)
+						net_log("WASAPI Virtual Mic sink active (VB-Cable/VoiceMeeter detected)");
+				}
+
 				if (info.speaker_supported && audio_cap_)
 				{
 					uint32_t sr = 48000;
@@ -229,7 +241,7 @@ void NetTransport::accept_loop()
 					            sr,
 					            ch))
 					{
-						wivrn_->send_audio_description(sr, ch);
+						wivrn_->send_audio_description(sr, ch, mic_started);
 						net_log("WASAPI loopback audio started: " + std::to_string(sr) + " Hz, " + std::to_string(ch) + " ch");
 					}
 				}
@@ -246,9 +258,15 @@ void NetTransport::accept_loop()
 						        std::lock_guard<std::mutex> lock(pose_mtx_);
 						        controllers_[hand] = c;
 					        }
+				        },
+				        [this](std::span<const uint8_t> mic_pcm) {
+					        if (mic_enabled_.load() && mic_sink_ && mic_sink_->is_active())
+						        mic_sink_->push_pcm(mic_pcm);
 				        });
 				if (audio_cap_)
 					audio_cap_->stop();
+				if (mic_sink_)
+					mic_sink_->stop();
 				net_log("WiVRn client disconnected");
 			}
 			else
@@ -293,6 +311,16 @@ void NetTransport::accept_loop()
 			}
 		}
 	}
+}
+
+float NetTransport::rtt_ms() const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->rtt_ms() : 0.0f;
+}
+
+float NetTransport::congestion_scale() const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->congestion_scale() : 1.0f;
 }
 
 void NetTransport::send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude)

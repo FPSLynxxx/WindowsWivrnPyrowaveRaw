@@ -379,6 +379,7 @@ bool WiVRnProtocolSession::handshake(
 	out_info.fovea_debug_box = info.pyrowave.fovea_debug_box;
 	out_info.eye_gaze_supported = info.eye_gaze;
 	out_info.speaker_supported = info.speaker.has_value();
+	out_info.mic_supported = info.microphone.has_value();
 	out_info.system_name = info.system_name;
 
 	// 8. Send video_stream_description advertising 2 PyroWave eye streams
@@ -407,7 +408,8 @@ bool WiVRnProtocolSession::handshake(
 void WiVRnProtocolSession::run_receive_loop(
         std::atomic<bool> & running,
         std::function<void(const HeadsetPose &)> on_pose,
-        std::function<void(int, const ControllerState &)> on_controller)
+        std::function<void(int, const ControllerState &)> on_controller,
+        std::function<void(std::span<const uint8_t>)> on_mic_pcm)
 {
 	SOCKET ts = static_cast<SOCKET>(tcp_sock_);
 	SOCKET us = static_cast<SOCKET>(udp_sock_);
@@ -421,8 +423,33 @@ void WiVRnProtocolSession::run_receive_loop(
 		{
 			const auto & tr = std::get<wivrn::from_headset::timesync_response>(pkt);
 			const int64_t now_ns = steady_now_ns();
-			const int64_t rtt = now_ns - tr.query;
+			const int64_t rtt = std::max<int64_t>(0, now_ns - tr.query);
 			clock_offset_ns_ = tr.response - (tr.query + rtt / 2);
+			const float inst_rtt_ms = float(rtt) / 1e6f;
+			const float next_rtt = rtt_ms_.load() * 0.8f + inst_rtt_ms * 0.2f;
+			rtt_ms_.store(next_rtt);
+			float sc = congestion_scale_.load();
+			if (inst_rtt_ms > 22.0f)
+				sc = std::max(0.45f, sc * 0.85f);
+			else if (next_rtt < 12.0f)
+				sc = std::min(1.0f, sc + 0.04f);
+			congestion_scale_.store(sc);
+		}
+		else if (std::holds_alternative<wivrn::audio_data>(pkt))
+		{
+			const auto & ad = std::get<wivrn::audio_data>(pkt);
+			if (on_mic_pcm && !ad.payload.empty())
+				on_mic_pcm(std::span<const uint8_t>(ad.payload.data(), ad.payload.size()));
+		}
+		else if (std::holds_alternative<wivrn::from_headset::feedback>(pkt))
+		{
+			const auto & fb = std::get<wivrn::from_headset::feedback>(pkt);
+			if (fb.received_last_packet > fb.received_first_packet)
+			{
+				const float span_ms = float(fb.received_last_packet - fb.received_first_packet) / 1e6f;
+				if (span_ms > 18.0f)
+					congestion_scale_.store(std::max(0.45f, congestion_scale_.load() * 0.92f));
+			}
 		}
 		else if (std::holds_alternative<wivrn::from_headset::tracking>(pkt))
 		{
@@ -692,13 +719,15 @@ bool WiVRnProtocolSession::send_haptic(int hand, float duration_sec, float frequ
 	return send_tcp_packet(serialize_to_headset(h));
 }
 
-bool WiVRnProtocolSession::send_audio_description(uint32_t sample_rate, uint8_t channels)
+bool WiVRnProtocolSession::send_audio_description(uint32_t sample_rate, uint8_t channels, bool enable_mic)
 {
 	if (!active_.load())
 		return false;
 	std::lock_guard<std::mutex> lk(send_mtx_);
 	wivrn::to_headset::audio_stream_description desc{};
 	desc.speaker = wivrn::to_headset::audio_stream_description::device{channels, sample_rate};
+	if (enable_mic)
+		desc.microphone = wivrn::to_headset::audio_stream_description::device{1, 48000};
 	return send_tcp_packet(serialize_to_headset(desc));
 }
 

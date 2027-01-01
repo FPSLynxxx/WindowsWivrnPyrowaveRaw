@@ -36,6 +36,7 @@ if [[ "\${1:-}" == "--update" ]]; then
   exec bash -c 'curl -fsSL "${INSTALLER_URL}" | bash'
 fi
 export LD_LIBRARY_PATH="${INSTALL_DIR}/lib:\${LD_LIBRARY_PATH:-}"
+export WIVRN_AUTOCONNECT="\${WIVRN_AUTOCONNECT:-1}"
 exec "${INSTALL_DIR}/bin/wivrn" "\$@"
 EOF
 chmod +x "${BIN_DIR}/wivrn-pyrowave"

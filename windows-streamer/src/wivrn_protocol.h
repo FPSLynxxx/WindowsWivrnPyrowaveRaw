@@ -50,7 +50,8 @@ public:
 	void run_receive_loop(
 	        std::atomic<bool> & running,
 	        std::function<void(const HeadsetPose &)> on_pose,
-	        std::function<void(int, const ControllerState &)> on_controller);
+	        std::function<void(int, const ControllerState &)> on_controller,
+	        std::function<void(std::span<const uint8_t>)> on_mic_pcm = nullptr);
 
 	/// Sends one encoded PYRX eye frame sharded as `wivrn::to_headset::video_stream_data_shard`.
 	bool send_video_frame(
@@ -65,8 +66,11 @@ public:
 	/// Sends stereo 16-bit signed PCM audio chunk (`wivrn::audio_data`) to headset speaker.
 	bool send_audio(std::span<const uint8_t> pcm_s16le);
 
-	/// Advertises speaker stream description to headset after handshake.
-	bool send_audio_description(uint32_t sample_rate, uint8_t channels);
+	/// Advertises speaker (and optional microphone) stream description to headset after handshake.
+	bool send_audio_description(uint32_t sample_rate, uint8_t channels, bool enable_mic = false);
+
+	float rtt_ms() const { return rtt_ms_.load(); }
+	float congestion_scale() const { return congestion_scale_.load(); }
 
 	bool is_active() const { return active_.load(); }
 	void close();
@@ -84,6 +88,8 @@ private:
 	uint32_t peer_ipv4_ = 0;
 	uint16_t peer_udp_port_ = 0;
 	std::atomic<int64_t> clock_offset_ns_{0};
+	std::atomic<float> rtt_ms_{6.0f};
+	std::atomic<float> congestion_scale_{1.0f};
 	uint32_t eye_width_ = 2160;
 	uint32_t eye_height_ = 2160;
 	ControllerState ctrl_[2]{};

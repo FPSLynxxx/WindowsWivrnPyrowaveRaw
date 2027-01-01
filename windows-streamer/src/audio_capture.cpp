@@ -3,10 +3,12 @@
 #include <windows.h>
 #include <audioclient.h>
 #include <mmdeviceapi.h>
+#include <functiondiscoverykeys_devpkey.h>
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace wivrn_win
@@ -224,6 +226,181 @@ void WasapiLoopbackCapture::thread_main(PcmCallback cb)
 	}
 
 	cleanup();
+}
+
+WasapiVirtualMicSink::~WasapiVirtualMicSink()
+{
+	stop();
+}
+
+bool WasapiVirtualMicSink::start(uint32_t /*sample_rate*/, uint8_t channels)
+{
+	stop();
+	src_channels_ = std::max<uint8_t>(1, channels);
+	CoInitializeEx(nullptr, COINIT_MULTITHREADED);
+
+	IMMDeviceEnumerator * enumerator = nullptr;
+	if (FAILED(CoCreateInstance(__uuidof(MMDeviceEnumerator), nullptr, CLSCTX_ALL,
+	                            __uuidof(IMMDeviceEnumerator), reinterpret_cast<void **>(&enumerator))) ||
+	    !enumerator)
+		return false;
+
+	IMMDeviceCollection * coll = nullptr;
+	IMMDevice * found = nullptr;
+	if (SUCCEEDED(enumerator->EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE, &coll)) && coll)
+	{
+		UINT count = 0;
+		coll->GetCount(&count);
+		for (UINT i = 0; i < count && !found; ++i)
+		{
+			IMMDevice * dev = nullptr;
+			if (SUCCEEDED(coll->Item(i, &dev)) && dev)
+			{
+				IPropertyStore * props = nullptr;
+				if (SUCCEEDED(dev->OpenPropertyStore(STGM_READ, &props)) && props)
+				{
+					PROPVARIANT pv{};
+					PropVariantInit(&pv);
+					if (SUCCEEDED(props->GetValue(PKEY_Device_FriendlyName, &pv)) && pv.vt == VT_LPWSTR && pv.pwszVal)
+					{
+						std::wstring name(pv.pwszVal);
+						if (name.find(L"CABLE Input") != std::wstring::npos ||
+						    name.find(L"VB-Audio") != std::wstring::npos ||
+						    name.find(L"VoiceMeeter Input") != std::wstring::npos ||
+						    name.find(L"WiVRn") != std::wstring::npos)
+						{
+							found = dev;
+							dev->AddRef();
+						}
+					}
+					PropVariantClear(&pv);
+					props->Release();
+				}
+				dev->Release();
+			}
+		}
+		coll->Release();
+	}
+
+	if (!found)
+	{
+		enumerator->Release();
+		return false;
+	}
+
+	IAudioClient * client = nullptr;
+	IAudioRenderClient * render = nullptr;
+	WAVEFORMATEX * wf = nullptr;
+	if (FAILED(found->Activate(__uuidof(IAudioClient), CLSCTX_ALL, nullptr, reinterpret_cast<void **>(&client))) ||
+	    !client || FAILED(client->GetMixFormat(&wf)) || !wf)
+	{
+		if (wf) CoTaskMemFree(wf);
+		if (client) client->Release();
+		found->Release();
+		enumerator->Release();
+		return false;
+	}
+
+	const REFERENCE_TIME dur = 40 * 10000; // 40 ms ring
+	if (FAILED(client->Initialize(AUDCLNT_SHAREMODE_SHARED, 0, dur, 0, wf, nullptr)) ||
+	    FAILED(client->GetBufferSize(&buf_frames_)) ||
+	    FAILED(client->GetService(__uuidof(IAudioRenderClient), reinterpret_cast<void **>(&render))) ||
+	    FAILED(client->Start()))
+	{
+		CoTaskMemFree(wf);
+		if (render) render->Release();
+		client->Release();
+		found->Release();
+		enumerator->Release();
+		return false;
+	}
+
+	dst_channels_ = static_cast<uint8_t>(std::max<WORD>(1, wf->nChannels));
+	dst_float_ = (wf->wFormatTag == WAVE_FORMAT_IEEE_FLOAT) ||
+	             (wf->wFormatTag == WAVE_FORMAT_EXTENSIBLE && wf->wBitsPerSample == 32);
+	CoTaskMemFree(wf);
+
+	enumerator_ = enumerator;
+	device_ = found;
+	client_ = client;
+	render_ = render;
+	active_ = true;
+	return true;
+}
+
+void WasapiVirtualMicSink::push_pcm(std::span<const uint8_t> pcm_s16le)
+{
+	if (!active_.load() || !client_ || !render_ || pcm_s16le.size() < 2)
+		return;
+	auto * client = static_cast<IAudioClient *>(client_);
+	auto * render = static_cast<IAudioRenderClient *>(render_);
+
+	const size_t in_frames = pcm_s16le.size() / (sizeof(int16_t) * src_channels_);
+	if (in_frames == 0)
+		return;
+
+	UINT32 pad = 0;
+	if (FAILED(client->GetCurrentPadding(&pad)) || pad >= buf_frames_)
+		return;
+	const UINT32 avail = buf_frames_ - pad;
+	const UINT32 to_write = static_cast<UINT32>(std::min<size_t>(in_frames, avail));
+	if (to_write == 0)
+		return;
+
+	BYTE * dst = nullptr;
+	if (FAILED(render->GetBuffer(to_write, &dst)) || !dst)
+		return;
+
+	const auto * src = reinterpret_cast<const int16_t *>(pcm_s16le.data());
+	if (dst_float_)
+	{
+		auto * f = reinterpret_cast<float *>(dst);
+		for (UINT32 i = 0; i < to_write; ++i)
+		{
+			const float l = float(src[i * src_channels_]) / 32768.0f;
+			const float r = (src_channels_ >= 2) ? (float(src[i * src_channels_ + 1]) / 32768.0f) : l;
+			for (uint8_t c = 0; c < dst_channels_; ++c)
+				f[i * dst_channels_ + c] = (c == 0) ? l : r;
+		}
+	}
+	else
+	{
+		auto * s = reinterpret_cast<int16_t *>(dst);
+		for (UINT32 i = 0; i < to_write; ++i)
+		{
+			const int16_t l = src[i * src_channels_];
+			const int16_t r = (src_channels_ >= 2) ? src[i * src_channels_ + 1] : l;
+			for (uint8_t c = 0; c < dst_channels_; ++c)
+				s[i * dst_channels_ + c] = (c == 0) ? l : r;
+		}
+	}
+	render->ReleaseBuffer(to_write, 0);
+}
+
+void WasapiVirtualMicSink::stop()
+{
+	active_ = false;
+	if (client_)
+	{
+		static_cast<IAudioClient *>(client_)->Stop();
+		static_cast<IAudioClient *>(client_)->Release();
+		client_ = nullptr;
+	}
+	if (render_)
+	{
+		static_cast<IAudioRenderClient *>(render_)->Release();
+		render_ = nullptr;
+	}
+	if (device_)
+	{
+		static_cast<IMMDevice *>(device_)->Release();
+		device_ = nullptr;
+	}
+	if (enumerator_)
+	{
+		static_cast<IMMDeviceEnumerator *>(enumerator_)->Release();
+		enumerator_ = nullptr;
+	}
 }
 
 } // namespace wivrn_win

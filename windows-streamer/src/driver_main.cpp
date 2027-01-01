@@ -100,10 +100,14 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.universe_id = static_cast<uint64_t>(std::max<int32_t>(1, read_i("universe_id", static_cast<int32_t>(c.universe_id))));
 	c.tcp_only = read_b("tcp_only", c.tcp_only);
 	c.stream_audio = read_b("stream_audio", c.stream_audio);
+	c.stream_mic = read_b("stream_mic", c.stream_mic);
 	c.enable_haptics = read_b("enable_haptics", c.enable_haptics);
 	c.haptic_strength = std::clamp(read_f("haptic_strength", c.haptic_strength), 0.1f, 1.5f);
 	c.auto_bandwidth_guard = read_b("auto_bandwidth_guard", c.auto_bandwidth_guard);
 	c.max_total_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("max_total_mbps", c.max_total_mbps), 200, 900));
+	c.dynamic_bitrate = read_b("dynamic_bitrate", c.dynamic_bitrate);
+	c.adaptive_prediction = read_b("adaptive_prediction", c.adaptive_prediction);
+	c.hdr_10bit = read_b("hdr_10bit", c.hdr_10bit);
 	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
 	c.fovea_debug_box = read_b("fovea_debug_box", c.fovea_debug_box);
 	c.fovea_warp = read_b("fovea_warp", c.fovea_warp);
@@ -279,8 +283,9 @@ public:
 		uint16_t eff_feather = cfg_.fovea_feather;
 		float eff_cpd = cfg_.cpd_nyquist;
 		float eff_chroma = cfg_.chroma_cpd_scale;
-		bool eff_rgb444 = wivrn_mode ? false : cfg_.fovea_rgb444;
-		bool eff_warp = wivrn_mode ? false : cfg_.fovea_warp;
+		// Both Steam Frame (pyrowave_decoder.cpp) and Apple Vision Pro now natively support RGB 4:4:4 + Parafoveal Warp!
+		bool eff_rgb444 = cfg_.fovea_rgb444;
+		bool eff_warp = cfg_.fovea_warp;
 
 		if (wivrn_mode && net_)
 		{
@@ -293,6 +298,8 @@ public:
 				eff_cpd = wi.cpd_nyquist;
 			if (wi.chroma_cpd_scale >= 0.5f && wi.chroma_cpd_scale <= 4.0f)
 				eff_chroma = wi.chroma_cpd_scale;
+			if (cfg_.dynamic_bitrate)
+				eff_mbps = std::max<uint32_t>(30u, static_cast<uint32_t>(float(eff_mbps) * net_->congestion_scale()));
 		}
 		if (!cfg_.fovea_enabled)
 			eff_fovea = 0;
@@ -366,6 +373,35 @@ public:
 					}
 					s->SetString(wivrn_win::kVrSettingsSection, "live_status", buf);
 				}
+
+				// Adaptive Motion Prediction: tune SecondsFromVsyncToPhotons from live RTT + encode ms
+				if (net_ && net_->is_connected() && net_->is_wivrn_client() && cfg_.adaptive_prediction)
+				{
+					const float pred_s = std::clamp((net_->rtt_ms() * 0.5f + ema_enc_ms_ + 4.0f) / 1000.0f, 0.005f, 0.045f);
+					if (std::abs(pred_s - last_pred_s_) > 0.001f)
+					{
+						last_pred_s_ = pred_s;
+						auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
+						vr::VRProperties()->SetFloatProperty(props, vr::Prop_SecondsFromVsyncToPhotons_Float, pred_s);
+					}
+				}
+				else if (last_pred_s_ > 0.0005f)
+				{
+					last_pred_s_ = 0.0f;
+					auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
+					vr::VRProperties()->SetFloatProperty(props, vr::Prop_SecondsFromVsyncToPhotons_Float, 0.0f);
+				}
+
+				// Dynamic Wi-Fi congestion control live update
+				if (net_ && net_->is_wivrn_client() && cfg_.dynamic_bitrate)
+				{
+					const float sc = net_->congestion_scale();
+					if (std::abs(sc - last_congestion_scale_) > 0.03f)
+					{
+						last_congestion_scale_ = sc;
+						apply_effective_encoder_params(true);
+					}
+				}
 			}
 
 			// Hot-reload live PyroWave / RAW Fovea / Audio / Haptics settings from SteamVR VRSettings every ~0.5s
@@ -433,6 +469,15 @@ public:
 					if (net_)
 						net_->set_audio_enabled(cfg_.stream_audio);
 				}
+				if (next.stream_mic != cfg_.stream_mic)
+				{
+					cfg_.stream_mic = next.stream_mic;
+					if (net_)
+						net_->set_mic_enabled(cfg_.stream_mic);
+				}
+				cfg_.dynamic_bitrate = next.dynamic_bitrate;
+				cfg_.adaptive_prediction = next.adaptive_prediction;
+				cfg_.hdr_10bit = next.hdr_10bit;
 				cfg_.enable_haptics = next.enable_haptics;
 				cfg_.haptic_strength = next.haptic_strength;
 				if (std::abs(next.ipd_mm - cfg_.ipd_mm) > 1e-3f)
@@ -603,9 +648,35 @@ public:
 				const auto t_present_start = std::chrono::steady_clock::now();
 				const bool is_bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 				                      desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
+				const bool is_r10g10b10a2 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
 				const auto hp = net_->latest_pose();
 				const uint64_t fid = frame_counter_++;
-				const auto * base = static_cast<const uint8_t *>(mapped.pData);
+				const uint8_t * base = static_cast<const uint8_t *>(mapped.pData);
+				uint32_t row_pitch = mapped.RowPitch;
+
+				// 10-bit HDR swapchain unpacking (R10G10B10A2 -> dithered 8-bit RGBA) when SteamVR submits 10-bit
+				if (is_r10g10b10a2)
+				{
+					const size_t full_w = size_t(cfg_.eye_width) * 2;
+					const size_t full_h = size_t(cfg_.eye_height);
+					hdr_unpack_buf_.resize(full_w * full_h * 4);
+					for (size_t y = 0; y < full_h; ++y)
+					{
+						const auto * src32 = reinterpret_cast<const uint32_t *>(base + y * mapped.RowPitch);
+						uint8_t * dst = hdr_unpack_buf_.data() + y * full_w * 4;
+						for (size_t x = 0; x < full_w; ++x)
+						{
+							const uint32_t p = src32[x];
+							const uint32_t d = static_cast<uint32_t>(((x ^ y) & 1u) + ((y & 1u) << 1));
+							dst[x * 4 + 0] = static_cast<uint8_t>(std::min<uint32_t>(255u, ((p & 0x3FFu) + d) >> 2));
+							dst[x * 4 + 1] = static_cast<uint8_t>(std::min<uint32_t>(255u, (((p >> 10) & 0x3FFu) + d) >> 2));
+							dst[x * 4 + 2] = static_cast<uint8_t>(std::min<uint32_t>(255u, (((p >> 20) & 0x3FFu) + d) >> 2));
+							dst[x * 4 + 3] = 255u;
+						}
+					}
+					base = hdr_unpack_buf_.data();
+					row_pitch = static_cast<uint32_t>(full_w * 4);
+				}
 
 				const auto t_enc0 = std::chrono::steady_clock::now();
 				const bool has_native_fov =
@@ -641,7 +712,7 @@ public:
 				auto futR = std::async(std::launch::async, [&]() {
 					return enc_right_->encode_rgba(
 					        base + size_t(cfg_.eye_width) * 4,
-					        mapped.RowPitch,
+					        row_pitch,
 					        is_bgra,
 					        gRU,
 					        gRV,
@@ -650,7 +721,7 @@ public:
 					        frame_quat);
 				});
 				bool okL = enc_left_->encode_rgba(
-				        base, mapped.RowPitch, is_bgra, gLU, gLV, wire_left_, frame_flags, frame_quat);
+				        base, row_pitch, is_bgra, gLU, gLV, wire_left_, frame_flags, frame_quat);
 				if (okL)
 					net_->send_frame(0, fid, wire_left_);
 				bool okR = futR.get();
@@ -768,6 +839,9 @@ private:
 	std::unique_ptr<wivrn_win::PyroWaveHybridEncoder> enc_right_;
 	std::vector<uint8_t> wire_left_;
 	std::vector<uint8_t> wire_right_;
+	std::vector<uint8_t> hdr_unpack_buf_;
+	float last_pred_s_ = 0.0f;
+	float last_congestion_scale_ = 1.0f;
 
 	uint64_t frame_counter_ = 0;
 	int present_err_logged_ = 0;
@@ -925,6 +999,7 @@ public:
 		net_ = std::make_unique<wivrn_win::NetTransport>();
 		net_->set_stream_dims(cfg_.eye_width, cfg_.eye_height, cfg_.refresh_hz);
 		net_->set_audio_enabled(cfg_.stream_audio);
+		net_->set_mic_enabled(cfg_.stream_mic);
 		net_->start(cfg_.port, cfg_.tcp_only);
 
 		hmd_ = std::make_unique<PyroWaveHmdDriver>(cfg_, net_.get());

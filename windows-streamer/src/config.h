@@ -31,10 +31,14 @@ struct StreamerConfig
 	uint64_t universe_id = 30;        // SteamVR chaperone universe ID
 	bool tcp_only = false;            // Default: paced UDP for 90 fps; toggleable to TCP-only
 	bool stream_audio = true;         // Live WASAPI loopback audio streaming toggle
+	bool stream_mic = true;           // Live headset mic -> Windows virtual mic sink toggle
 	bool enable_haptics = true;       // Forward controller haptic vibration to headset
 	float haptic_strength = 1.0f;     // Controller haptic amplitude multiplier [0.1..1.5]
 	bool auto_bandwidth_guard = true; // Cap peripheral bitrate so total <= max_total_mbps on Wi-Fi
 	uint32_t max_total_mbps = 520;    // Max combined Peripheral + RAW Fovea Wi-Fi budget (Mbps)
+	bool dynamic_bitrate = true;      // Dynamic Wi-Fi congestion backoff on RTT/feedback spikes
+	bool adaptive_prediction = true;  // Adaptive motion-to-photon pose prediction from live RTT
+	bool hdr_10bit = false;           // 10-bit HDR input handling (R10G10B10A2)
 	bool perf_overlay = false;        // Deprecated
 	bool fovea_rgb444 = true;         // True 24-bit raw RGB 4:4:4 fovea (zero chroma subsampling)
 	bool fovea_debug_box = false;     // Draw 3px highlight outline around RAW fovea rect in VR

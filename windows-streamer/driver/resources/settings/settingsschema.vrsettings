@@ -84,18 +84,16 @@
             "name": "/settings/driver_wivrn_pyrowave/fovea_rgb444",
             "type": "bool",
             "control": "toggle",
-            "label": "RAW Fovea 4:4:4 RGB (Vision Pro)",
-            "text": "Send full 24-bit uncompressed RGB 4:4:4 inside the fovea instead of 4:2:0 NV12. Automatically switches to NV12 for Steam Frame.",
-            "explainer": "Full 24-bit RGB 4:4:4 fovea for Apple Vision Pro. Auto-switches to NV12 when a Steam Frame connects.",
+            "label": "RAW Fovea 4:4:4 RGB",
+            "text": "Send full 24-bit uncompressed RGB 4:4:4 inside the fovea instead of 4:2:0 NV12 for razor-sharp colored text (supported on both Steam Frame & Vision Pro).",
             "advanced_only": true
           },
           {
             "name": "/settings/driver_wivrn_pyrowave/fovea_warp",
             "type": "bool",
             "control": "toggle",
-            "label": "Non-Linear Parafoveal Warp (Vision Pro)",
-            "text": "Concentrates peripheral bitrate in the ring immediately outside the RAW fovea (~3.4x denser parafovea). Automatically disabled for Steam Frame.",
-            "explainer": "Reduces compression artifacts right outside the RAW fovea on Vision Pro. Auto-disabled for Steam Frame.",
+            "label": "Non-Linear Parafoveal Warp",
+            "text": "Concentrates peripheral bitrate in the ring immediately outside the RAW fovea (~3.4x denser parafovea, supported on both Steam Frame & Vision Pro).",
             "advanced_only": true
           }
         ]
@@ -107,6 +105,28 @@
         "label": "Stream PC Audio to Headset",
         "text": "Captures default Windows playback audio via WASAPI loopback and streams it live to your Steam Frame / WiVRn headset.",
         "explainer": "Disable if you prefer using PC wireless headphones instead of headset speakers."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/stream_mic",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Stream Headset Mic to PC",
+        "text": "Routes Steam Frame microphone audio into a Windows virtual audio cable (VB-Cable / VoiceMeeter Input) if installed.",
+        "explainer": "Requires VB-Cable or VoiceMeeter Input on Windows so VRChat/Discord can select it as a mic."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/dynamic_bitrate",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Dynamic Wi-Fi Congestion Control",
+        "text": "Automatically steps peripheral bitrate down smoothly during Wi-Fi RTT spikes or late packets instead of dropping frames, then recovers when stable."
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/adaptive_prediction",
+        "type": "bool",
+        "control": "toggle",
+        "label": "Adaptive Motion Prediction",
+        "text": "Dynamically tunes SteamVR motion-to-photon pose prediction from live WiVRn network RTT + GPU encode time for tighter tracking on Steam Frame."
       },
       {
         "name": "/settings/driver_wivrn_pyrowave/enable_haptics",
@@ -203,6 +223,14 @@
         "max": 3.0,
         "step": 0.05,
         "decimals": 2,
+        "advanced_only": true
+      },
+      {
+        "name": "/settings/driver_wivrn_pyrowave/hdr_10bit",
+        "type": "bool",
+        "control": "toggle",
+        "label": "10-Bit HDR Input Unpacking",
+        "text": "Automatically unpacks 10-bit (R10G10B10A2) SteamVR swapchains with smooth dithering to reduce dark-scene banding.",
         "advanced_only": true
       },
       {

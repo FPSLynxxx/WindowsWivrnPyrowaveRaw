@@ -13,8 +13,10 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
+#include <mutex>
 #include <stdexcept>
 
 namespace
@@ -22,7 +24,31 @@ namespace
 
 constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u;    // "PYRW" (v2)
 constexpr uint32_t PYROWAVE_FRAME_MAGIC_V3 = 0x58525950u; // "PYRX" (v3 with auto-sync width/height)
+constexpr uint16_t PYROWAVE_FLAG_FOVEA_RGB444 = 2u;
 constexpr uint16_t PYROWAVE_FLAG_FOVEA_DEBUG_BOX = 4u;
+constexpr uint16_t PYROWAVE_FLAG_FOVEA_WARP = 16u;
+
+std::mutex g_pw_stats_mtx;
+wivrn::pyrowave_decoder::live_stats g_pw_stats{};
+std::chrono::steady_clock::time_point g_pw_last_frame_tp{};
+
+inline float warp_axis_1d(float u, float c, float k)
+{
+	const float d = u - c;
+	const float ad = std::abs(d);
+	const float max_d = (d >= 0.0f) ? std::max(1.0f - c, 1e-4f) : std::max(c, 1e-4f);
+	const float t = std::min(ad / max_d, 1.0f);
+	// Forward warp maps display coord -> encoded coord (matches Windows encoder inverse warp)
+	const float w = (t * (1.0f + k * (1.0f - t))) / (1.0f + k * 0.0f);
+	// Exact inverse of Windows forward warp: encoded u_enc = c + sign(d) * max_d * (t / (1 + k*(1-t)) * (1+k))?
+	// Windows encoder maps output pixel u_enc -> input pixel u_src via:
+	//   u_src = c + sign(d) * max_d * (t * (1 + k*t) / (1 + k))
+	// Therefore, to unwarp on decode (find u_enc for a given display pixel u_src):
+	//   Solve t_enc * (1 + k * t_enc) / (1 + k) = t_src  =>  k*t^2 + t - t_src*(1+k) = 0
+	const float t_enc = (-1.0f + std::sqrt(1.0f + 4.0f * k * t * (1.0f + k))) / (2.0f * k);
+	(void)w;
+	return std::clamp(c + (d >= 0.0f ? 1.0f : -1.0f) * max_d * t_enc, 0.0f, 1.0f);
+}
 
 struct pyrowave_blit_handle : public wivrn::decoder::blit_handle
 {
@@ -346,13 +372,17 @@ void pyrowave_decoder::frame_completed(
 	// Parse optional RAW uncompressed fovea patch appended after PyroWave packets
 	uint16_t fx = 0, fy = 0, fw = 0, fh = 0, feather = 0, fflags = 0;
 	size_t fovea_data_offset = 0;
+	size_t raw_fovea_bytes = 0;
 	if (offset + sizeof(uint16_t) * 6 <= frame_bytes.size())
 	{
 		uint16_t fhdr[6]{};
 		std::memcpy(fhdr, frame_bytes.data() + offset, sizeof(fhdr));
 		offset += sizeof(fhdr);
+		const bool is_rgb444 = (fhdr[5] & PYROWAVE_FLAG_FOVEA_RGB444) != 0;
 		const size_t bps = (bit_depth == 10) ? 2 : 1;
-		const size_t expected_raw = (size_t(fhdr[2]) * fhdr[3] + size_t(fhdr[2]) * fhdr[3] / 2) * bps;
+		const size_t expected_raw = is_rgb444
+		                                    ? (size_t(fhdr[2]) * fhdr[3] * 3)
+		                                    : ((size_t(fhdr[2]) * fhdr[3] + size_t(fhdr[2]) * fhdr[3] / 2) * bps);
 		if (fhdr[2] > 0 && fhdr[3] > 0 &&
 		    size_t(fhdr[0]) + fhdr[2] <= extent.width &&
 		    size_t(fhdr[1]) + fhdr[3] <= extent.height &&
@@ -365,11 +395,16 @@ void pyrowave_decoder::frame_completed(
 			feather = fhdr[4];
 			fflags = fhdr[5];
 			fovea_data_offset = offset;
+			raw_fovea_bytes = expected_raw;
 		}
 	}
 
 	if (pushed == 0)
 	{
+		{
+			std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
+			g_pw_stats.frames_dropped++;
+		}
 		frame_bytes.clear();
 		return;
 	}
@@ -377,10 +412,16 @@ void pyrowave_decoder::frame_completed(
 	auto * item = get_free();
 	if (!item)
 	{
+		{
+			std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
+			g_pw_stats.frames_dropped++;
+		}
 		frame_bytes.clear();
 		spdlog::warn("No image available in PyroWave pool, discarding frame");
 		return;
 	}
+
+	const auto t_dec0 = std::chrono::steady_clock::now();
 
 	auto res = device.waitForFences(*fence, true, UINT64_MAX);
 	if (res != vk::Result::eSuccess)
@@ -417,11 +458,57 @@ void pyrowave_decoder::frame_completed(
 
 		if (stream_index < 2)
 		{
-			uint8_t * dst_cbcr = dst_mapped + y_count;
-			for (size_t i = 0; i < c_count; ++i)
+			// Optional inverse non-linear parafoveal warp (fflags & PYROWAVE_FLAG_FOVEA_WARP)
+			if ((fflags & PYROWAVE_FLAG_FOVEA_WARP) != 0 && fw > 0 && fh > 0)
 			{
-				dst_cbcr[2 * i] = scratch_cb_8[i];
-				dst_cbcr[2 * i + 1] = scratch_cr_8[i];
+				const uint32_t W = extent.width;
+				const uint32_t H = extent.height;
+				const float gc_x = (float(fx) + float(fw) * 0.5f) / float(W);
+				const float gc_y = (float(fy) + float(fh) * 0.5f) / float(H);
+				constexpr float kWarp = 0.85f;
+
+				scratch_unwarp_y.resize(y_count);
+				std::memcpy(scratch_unwarp_y.data(), dst_mapped, y_count);
+				scratch_unwarp_cb = scratch_cb_8;
+				scratch_unwarp_cr = scratch_cr_8;
+
+				std::vector<uint32_t> map_x(W), map_y(H);
+				for (uint32_t x = 0; x < W; ++x)
+					map_x[x] = std::min<uint32_t>(W - 1, static_cast<uint32_t>(warp_axis_1d((float(x) + 0.5f) / float(W), gc_x, kWarp) * float(W)));
+				for (uint32_t y = 0; y < H; ++y)
+					map_y[y] = std::min<uint32_t>(H - 1, static_cast<uint32_t>(warp_axis_1d((float(y) + 0.5f) / float(H), gc_y, kWarp) * float(H)));
+
+				for (uint32_t y = 0; y < H; ++y)
+				{
+					const uint8_t * srow = scratch_unwarp_y.data() + size_t(map_y[y]) * W;
+					uint8_t * drow = dst_mapped + size_t(y) * W;
+					for (uint32_t x = 0; x < W; ++x)
+						drow[x] = srow[map_x[x]];
+				}
+				const uint32_t CW = W / 2, CH = H / 2;
+				uint8_t * dst_cbcr = dst_mapped + y_count;
+				for (uint32_t y = 0; y < CH; ++y)
+				{
+					const uint32_t sy = map_y[y * 2] / 2;
+					const uint8_t * scb = scratch_unwarp_cb.data() + size_t(sy) * CW;
+					const uint8_t * scr = scratch_unwarp_cr.data() + size_t(sy) * CW;
+					uint8_t * drow = dst_cbcr + size_t(y) * W;
+					for (uint32_t x = 0; x < CW; ++x)
+					{
+						const uint32_t sx = map_x[x * 2] / 2;
+						drow[2 * x] = scb[sx];
+						drow[2 * x + 1] = scr[sx];
+					}
+				}
+			}
+			else
+			{
+				uint8_t * dst_cbcr = dst_mapped + y_count;
+				for (size_t i = 0; i < c_count; ++i)
+				{
+					dst_cbcr[2 * i] = scratch_cb_8[i];
+					dst_cbcr[2 * i + 1] = scratch_cr_8[i];
+				}
 			}
 		}
 	}
@@ -475,7 +562,61 @@ void pyrowave_decoder::frame_completed(
 		};
 
 		const uint8_t * raw_ptr = frame_bytes.data() + fovea_data_offset;
-		if (bit_depth == 8)
+		const bool is_rgb444 = (fflags & PYROWAVE_FLAG_FOVEA_RGB444) != 0;
+		if (bit_depth == 8 && is_rgb444)
+		{
+			// 24-bit RGB 4:4:4 RAW fovea -> BT.709 NV12 composite with cosine feathering
+			uint8_t * dst_uv = dst_mapped + y_count;
+			for (uint16_t r = 0; r < fh; ++r)
+			{
+				const float wy = edge_weight(r, fh, feather);
+				uint8_t * drow = dst_mapped + size_t(fy + r) * extent.width + fx;
+				const uint8_t * srgb = raw_ptr + size_t(r) * fw * 3;
+				for (uint16_t c = 0; c < fw; ++c)
+				{
+					const float R = srgb[c * 3 + 0];
+					const float G = srgb[c * 3 + 1];
+					const float B = srgb[c * 3 + 2];
+					const float Y = std::clamp(0.2126f * R + 0.7152f * G + 0.0722f * B, 0.0f, 255.0f);
+					const float w = wy * edge_weight(c, fw, feather);
+					drow[c] = (w >= 1.0f) ? static_cast<uint8_t>(std::lround(Y))
+					                      : static_cast<uint8_t>(std::lround(drow[c] * (1.0f - w) + Y * w));
+				}
+			}
+			const uint16_t uv_h = fh / 2;
+			const uint16_t uv_w = fw / 2;
+			const uint16_t uv_f = feather / 2;
+			const uint16_t uv_y0 = fy / 2;
+			for (uint16_t r = 0; r < uv_h; ++r)
+			{
+				const float wy = edge_weight(r, uv_h, uv_f);
+				uint8_t * drow = dst_uv + size_t(uv_y0 + r) * extent.width + fx;
+				const uint8_t * s0 = raw_ptr + size_t(r * 2) * fw * 3;
+				const uint8_t * s1 = raw_ptr + size_t(r * 2 + 1) * fw * 3;
+				for (uint16_t c = 0; c < uv_w; ++c)
+				{
+					const size_t i0 = size_t(c * 2) * 3;
+					const size_t i1 = size_t(c * 2 + 1) * 3;
+					const float R = 0.25f * (s0[i0] + s0[i1] + s1[i0] + s1[i1]);
+					const float G = 0.25f * (s0[i0 + 1] + s0[i1 + 1] + s1[i0 + 1] + s1[i1 + 1]);
+					const float B = 0.25f * (s0[i0 + 2] + s0[i1 + 2] + s1[i0 + 2] + s1[i1 + 2]);
+					const float Cb = std::clamp(128.0f - 0.114572f * R - 0.385428f * G + 0.500000f * B, 0.0f, 255.0f);
+					const float Cr = std::clamp(128.0f + 0.500000f * R - 0.454153f * G - 0.045847f * B, 0.0f, 255.0f);
+					const float w = wy * edge_weight(c, uv_w, uv_f);
+					if (w >= 1.0f)
+					{
+						drow[2 * c + 0] = static_cast<uint8_t>(std::lround(Cb));
+						drow[2 * c + 1] = static_cast<uint8_t>(std::lround(Cr));
+					}
+					else
+					{
+						drow[2 * c + 0] = static_cast<uint8_t>(std::lround(drow[2 * c + 0] * (1.0f - w) + Cb * w));
+						drow[2 * c + 1] = static_cast<uint8_t>(std::lround(drow[2 * c + 1] * (1.0f - w) + Cr * w));
+					}
+				}
+			}
+		}
+		else if (bit_depth == 8)
 		{
 			const uint8_t * raw_y = raw_ptr;
 			const uint8_t * raw_uv = raw_ptr + size_t(fw) * fh;
@@ -791,7 +932,38 @@ void pyrowave_decoder::frame_completed(
 	if (auto scene = weak_scene.lock())
 		scene->push_blit_handle(accumulator, std::move(handle));
 
+	// Update live PyroWave HUD stats (decode ms, drop rate, Peripheral vs. RAW Fovea Mbps)
+	{
+		const auto t_dec1 = std::chrono::steady_clock::now();
+		const float dec_ms = std::chrono::duration<float, std::milli>(t_dec1 - t_dec0).count();
+		const size_t total_b = frame_bytes.size();
+		const size_t periph_b = (total_b > raw_fovea_bytes) ? (total_b - raw_fovea_bytes) : 0;
+		std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
+		g_pw_stats.decode_ms = (g_pw_stats.frames_decoded == 0) ? dec_ms : (g_pw_stats.decode_ms * 0.85f + dec_ms * 0.15f);
+		g_pw_stats.frames_decoded++;
+		g_pw_stats.rgb444 = (fflags & PYROWAVE_FLAG_FOVEA_RGB444) != 0;
+		g_pw_stats.warped = (fflags & PYROWAVE_FLAG_FOVEA_WARP) != 0;
+		if (stream_index == 0)
+		{
+			const float dt = (g_pw_last_frame_tp.time_since_epoch().count() > 0)
+			                         ? std::chrono::duration<float>(t_dec1 - g_pw_last_frame_tp).count()
+			                         : (1.0f / 90.0f);
+			g_pw_last_frame_tp = t_dec1;
+			const float fps = (dt > 1e-4f) ? std::clamp(1.0f / dt, 10.0f, 144.0f) : 90.0f;
+			const float inst_p = float(periph_b) * 2.0f * 8.0f * fps / 1e6f;
+			const float inst_r = float(raw_fovea_bytes) * 2.0f * 8.0f * fps / 1e6f;
+			g_pw_stats.periph_mbps = (g_pw_stats.periph_mbps < 0.1f) ? inst_p : (g_pw_stats.periph_mbps * 0.9f + inst_p * 0.1f);
+			g_pw_stats.raw_fovea_mbps = (g_pw_stats.raw_fovea_mbps < 0.1f) ? inst_r : (g_pw_stats.raw_fovea_mbps * 0.9f + inst_r * 0.1f);
+		}
+	}
+
 	std::swap(staging[0], staging[1]);
+}
+
+pyrowave_decoder::live_stats pyrowave_decoder::get_live_stats()
+{
+	std::lock_guard<std::mutex> lk(g_pw_stats_mtx);
+	return g_pw_stats;
 }
 
 pyrowave_decoder::image * pyrowave_decoder::get_free()

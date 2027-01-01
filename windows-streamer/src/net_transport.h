@@ -15,6 +15,7 @@ namespace wivrn_win
 class MdnsAdvertiser;
 class WiVRnProtocolSession;
 class WasapiLoopbackCapture;
+class WasapiVirtualMicSink;
 
 struct ControllerState
 {
@@ -49,6 +50,7 @@ struct WiVRnClientInfo
 	bool fovea_debug_box = false;
 	bool eye_gaze_supported = false;
 	bool speaker_supported = false;
+	bool mic_supported = false;
 	std::string system_name;
 };
 
@@ -105,6 +107,11 @@ public:
 
 	/// Live toggle for WASAPI loopback PC audio streaming to headset.
 	void set_audio_enabled(bool enabled) { audio_enabled_.store(enabled); }
+	void set_mic_enabled(bool enabled) { mic_enabled_.store(enabled); }
+
+	/// Live WiVRn network RTT (ms) and dynamic Wi-Fi congestion multiplier [0.45..1.0].
+	float rtt_ms() const;
+	float congestion_scale() const;
 
 	/// Returns human-readable peer IPv4 string (e.g. "192.168.1.142") when connected.
 	std::string peer_ip_string() const;
@@ -121,6 +128,7 @@ private:
 	std::atomic<bool> connected_{false};
 	std::atomic<bool> is_wivrn_client_{false};
 	std::atomic<bool> audio_enabled_{true};
+	std::atomic<bool> mic_enabled_{true};
 
 	uintptr_t listen_sock_ = ~uintptr_t(0);
 	uintptr_t client_tcp_ = ~uintptr_t(0);
@@ -137,6 +145,7 @@ private:
 	std::unique_ptr<MdnsAdvertiser> mdns_;
 	std::unique_ptr<WiVRnProtocolSession> wivrn_;
 	std::unique_ptr<WasapiLoopbackCapture> audio_cap_;
+	std::unique_ptr<WasapiVirtualMicSink> mic_sink_;
 	std::thread worker_;
 };
 
