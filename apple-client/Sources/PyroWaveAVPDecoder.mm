@@ -6,6 +6,7 @@
 
 static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
 static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
+static constexpr uint32_t kPyroWaveFlagHasPoseQuat = 8u;
 
 @implementation PyroWaveAVPDecoder {
     id<MTLDevice> _mtlDevice;
@@ -31,7 +32,7 @@ static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
     _foveaTexW = 0;
     _foveaTexH = 0;
 
-    _lastFoveaRect = PyroWaveFoveaRect{0, 0, 0, 0, 0, _width, _height, 0, 1.0f, 1.0f, 1.0f, 1.0f, 1.428148f, 0, 0, 0};
+    _lastFoveaRect = PyroWaveFoveaRect{0, 0, 0, 0, 0, _width, _height, 0, 1.0f, 1.0f, 1.0f, 1.0f, 1.428148f, 0, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0, 0};
 
     pyrowave_device_create_info devInfo{};
     devInfo.mtl_device = (__bridge void *)device;
@@ -196,6 +197,8 @@ static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
     rect.eyeHeight = _height;
     rect.hasFrame = 1;
     rect.srcTan = 1.428148f;
+    rect.frameQuatW = 1.0f;
+    rect.curQuatW = 1.0f;
 
     if (pktWalkComplete && off + sizeof(uint16_t) * 6 <= wireSize) {
         uint16_t fhdr[6] = {};
@@ -205,6 +208,7 @@ static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
         uint32_t fx = fhdr[0], fy = fhdr[1], fw = fhdr[2], fh = fhdr[3], feather = fhdr[4], fflags = fhdr[5];
         rect.frameFlags = fflags;
         const bool isRgb444 = (fflags & kPyroWaveFlagFoveaRGB8) != 0u;
+        size_t foveaTotalBytes = 0;
 
         if (isRgb444) {
             size_t pixelCount = size_t(fw) * fh;
@@ -244,6 +248,7 @@ static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
                 rect.fw = fw;
                 rect.fh = fh;
                 rect.feather = feather;
+                foveaTotalBytes = foveaRgbBytes;
             }
         } else {
             size_t foveaYBytes = size_t(fw) * fh;
@@ -278,7 +283,20 @@ static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
                 rect.fw = fw;
                 rect.fh = fh;
                 rect.feather = feather;
+                foveaTotalBytes = foveaYBytes + foveaUVBytes;
             }
+        }
+
+        off += foveaTotalBytes;
+        if ((fflags & kPyroWaveFlagHasPoseQuat) != 0u && off + sizeof(float) * 4 <= wireSize) {
+            float pq[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+            std::memcpy(pq, wire + off, sizeof(pq));
+            rect.frameQuatW = pq[0];
+            rect.frameQuatX = pq[1];
+            rect.frameQuatY = pq[2];
+            rect.frameQuatZ = pq[3];
+        } else {
+            rect.frameFlags &= ~kPyroWaveFlagHasPoseQuat;
         }
     }
 

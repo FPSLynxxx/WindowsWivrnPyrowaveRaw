@@ -158,6 +158,7 @@ final class VRStreamRenderer {
         let presentationTime = LayerRenderer.Clock.Instant.epoch.duration(to: drawable.frameTiming.presentationTime)
         let presentationSecs = TimeInterval(presentationTime.components.seconds) +
             TimeInterval(presentationTime.components.attoseconds) * 1e-18
+        var currentHeadQuat = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
 
         if worldTracking.state == .running,
            let anchor = worldTracking.queryDeviceAnchor(atTimestamp: presentationSecs) {
@@ -165,6 +166,7 @@ final class VRStreamRenderer {
 
             let m = anchor.originFromAnchorTransform
             let q = simd_quatf(m)
+            currentHeadQuat = q
             var pose = WireHeadsetPose()
             pose.posX = m.columns.3.x
             pose.posY = m.columns.3.y
@@ -294,7 +296,21 @@ final class VRStreamRenderer {
             enc.setRenderPipelineState(pipelineState)
             enc.setDepthStencilState(depthState)
 
-            let vt = view.tangents
+            let vt: SIMD4<Float>
+            if #available(visionOS 2.0, *) {
+                let p = drawable.computeProjection(viewIndex: viewIdx)
+                if abs(p.columns.0.x) > 1e-4 && abs(p.columns.1.y) > 1e-4 {
+                    let tanR = (1.0 + p.columns.2.x) / p.columns.0.x
+                    let tanL = (1.0 - p.columns.2.x) / p.columns.0.x
+                    let tanT = (1.0 + p.columns.2.y) / p.columns.1.y
+                    let tanB = (1.0 - p.columns.2.y) / p.columns.1.y
+                    vt = SIMD4<Float>(abs(tanL), abs(tanR), abs(tanT), abs(tanB))
+                } else {
+                    vt = view.tangents
+                }
+            } else {
+                vt = view.tangents
+            }
             if let dec = decoders[eye],
                let pY = dec.periphY,
                let pCb = dec.periphCb,
@@ -307,7 +323,11 @@ final class VRStreamRenderer {
                 uniforms.tanRight = vt.y
                 uniforms.tanTop = vt.z
                 uniforms.tanBottom = vt.w
-                uniforms.srcTan = 1.428148 // Matches SteamVR driver GetProjectionRaw tan(55 deg)
+                uniforms.srcTan = 1.428148
+                uniforms.curQuatW = currentHeadQuat.real
+                uniforms.curQuatX = currentHeadQuat.imag.x
+                uniforms.curQuatY = currentHeadQuat.imag.y
+                uniforms.curQuatZ = currentHeadQuat.imag.z
                 enc.setFragmentBytes(&uniforms, length: MemoryLayout<PyroWaveFoveaRect>.size, index: 0)
                 enc.setFragmentTexture(pY, index: 0)
                 enc.setFragmentTexture(pCb, index: 1)
@@ -320,7 +340,10 @@ final class VRStreamRenderer {
                     fx: 0, fy: 0, fw: 0, fh: 0, feather: 0,
                     eyeWidth: eyeWidth, eyeHeight: eyeHeight, hasFrame: 0,
                     tanLeft: vt.x, tanRight: vt.y, tanTop: vt.z, tanBottom: vt.w,
-                    srcTan: 1.428148, frameFlags: 0, pad1: 0, pad2: 0
+                    srcTan: 1.428148, frameFlags: 0,
+                    frameQuatW: 1, frameQuatX: 0, frameQuatY: 0, frameQuatZ: 0,
+                    curQuatW: 1, curQuatX: 0, curQuatY: 0, curQuatZ: 0,
+                    pad1: 0, pad2: 0
                 )
                 enc.setFragmentBytes(&empty, length: MemoryLayout<PyroWaveFoveaRect>.size, index: 0)
             }

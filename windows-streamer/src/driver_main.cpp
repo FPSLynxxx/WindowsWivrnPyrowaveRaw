@@ -89,6 +89,7 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.universe_id = static_cast<uint64_t>(std::max<int32_t>(1, read_i("universe_id", static_cast<int32_t>(c.universe_id))));
 	c.tcp_only = read_b("tcp_only", c.tcp_only);
 	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
+	c.fovea_debug_box = read_b("fovea_debug_box", c.fovea_debug_box);
 	return c;
 }
 
@@ -285,6 +286,7 @@ public:
 				{
 					cfg_.fov_deg = next.fov_deg;
 				}
+				cfg_.fovea_debug_box = next.fovea_debug_box;
 			}
 
 			// Sync native Vision Pro IPD automatically when client reports it
@@ -450,7 +452,9 @@ public:
 				const auto t_enc0 = std::chrono::steady_clock::now();
 				const bool has_native_fov =
 				        (hp.eye_tangents[0][0] > 0.1f && hp.eye_tangents[1][0] > 0.1f);
-				const uint16_t frame_flags = has_native_fov ? 1u : 0u;
+				uint16_t frame_flags = has_native_fov ? wivrn_win::PYROWAVE_FLAG_NATIVE_FOV : 0u;
+				if (cfg_.fovea_debug_box)
+					frame_flags |= wivrn_win::PYROWAVE_FLAG_FOVEA_DEBUG_BOX;
 
 				// Place fovea at the exact optical axis when client sends default (0.5, 0.5)
 				float gLU = hp.gaze_left[0], gLV = hp.gaze_left[1];
@@ -483,10 +487,11 @@ public:
 					        gRU,
 					        gRV,
 					        wire_right_,
-					        frame_flags);
+					        frame_flags,
+					        hp.quat);
 				});
 				bool okL = enc_left_->encode_rgba(
-				        base, mapped.RowPitch, is_bgra, gLU, gLV, wire_left_, frame_flags);
+				        base, mapped.RowPitch, is_bgra, gLU, gLV, wire_left_, frame_flags, hp.quat);
 				if (okL)
 					net_->send_frame(0, fid, wire_left_);
 				bool okR = futR.get();

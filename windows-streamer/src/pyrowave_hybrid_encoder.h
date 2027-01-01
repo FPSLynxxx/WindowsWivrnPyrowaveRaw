@@ -14,6 +14,8 @@ constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u; // "PYRW"
 constexpr size_t PYROWAVE_PACKET_BOUNDARY = 1200;
 constexpr uint16_t PYROWAVE_FLAG_NATIVE_FOV = 1u;
 constexpr uint16_t PYROWAVE_FLAG_FOVEA_RGB8 = 2u;
+constexpr uint16_t PYROWAVE_FLAG_FOVEA_DEBUG_BOX = 4u;
+constexpr uint16_t PYROWAVE_FLAG_HAS_POSE_QUAT = 8u;
 
 struct HybridEncodeParams
 {
@@ -49,7 +51,8 @@ public:
 	        float gaze_u,
 	        float gaze_v,
 	        std::vector<uint8_t> & out_wire_frame,
-	        uint16_t frame_flags = 0);
+	        uint16_t frame_flags = 0,
+	        const float * pose_quat = nullptr);
 
 	/// Encodes directly from an already-converted NV12 buffer (Y plane + interleaved CbCr plane).
 	bool encode_nv12(
@@ -57,7 +60,8 @@ public:
 	        float gaze_u,
 	        float gaze_v,
 	        std::vector<uint8_t> & out_wire_frame,
-	        uint16_t frame_flags = 0);
+	        uint16_t frame_flags = 0,
+	        const float * pose_quat = nullptr);
 
 	/// Live hot-update of bitrate, RAW fovea size/feather/format, and CSF tuning (zero restart needed).
 	void update_runtime_params(
@@ -80,7 +84,8 @@ private:
 	        float gaze_u,
 	        float gaze_v,
 	        std::vector<uint8_t> & out_wire_frame,
-	        uint16_t frame_flags);
+	        uint16_t frame_flags,
+	        const float * pose_quat);
 	mutable std::mutex param_mtx_;
 	HybridEncodeParams params_;
 	pyrowave_device pw_device_ = nullptr;

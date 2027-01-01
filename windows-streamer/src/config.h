@@ -29,6 +29,7 @@ struct StreamerConfig
 	bool tcp_only = false;            // Default: paced UDP for 90 fps; toggleable to TCP-only
 	bool perf_overlay = true;         // Floating in-VR performance HUD overlay
 	bool fovea_rgb444 = true;         // True 24-bit raw RGB 4:4:4 fovea (zero chroma subsampling)
+	bool fovea_debug_box = false;     // Draw 3px highlight outline around RAW fovea rect in VR
 };
 
 inline StreamerConfig load_config_file(const std::string & path)
@@ -90,6 +91,8 @@ inline StreamerConfig load_config_file(const std::string & path)
 			cfg.perf_overlay = (line.find("true") != std::string::npos);
 		else if (line.find("\"fovea_rgb444\"") != std::string::npos)
 			cfg.fovea_rgb444 = (line.find("true") != std::string::npos);
+		else if (line.find("\"fovea_debug_box\"") != std::string::npos)
+			cfg.fovea_debug_box = (line.find("true") != std::string::npos);
 	}
 	return cfg;
 }
@@ -114,7 +117,8 @@ inline bool save_config_file(const std::string & path, const StreamerConfig & cf
 	  << "  \"universe_id\": " << cfg.universe_id << ",\n"
 	  << "  \"tcp_only\": " << (cfg.tcp_only ? "true" : "false") << ",\n"
 	  << "  \"perf_overlay\": " << (cfg.perf_overlay ? "true" : "false") << ",\n"
-	  << "  \"fovea_rgb444\": " << (cfg.fovea_rgb444 ? "true" : "false") << "\n"
+	  << "  \"fovea_rgb444\": " << (cfg.fovea_rgb444 ? "true" : "false") << ",\n"
+	  << "  \"fovea_debug_box\": " << (cfg.fovea_debug_box ? "true" : "false") << "\n"
 	  << "}\n";
 	return true;
 }

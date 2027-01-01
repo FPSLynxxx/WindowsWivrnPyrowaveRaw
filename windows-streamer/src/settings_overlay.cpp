@@ -28,7 +28,7 @@ namespace
 {
 
 constexpr int kCanvasW = 1024;
-constexpr int kCanvasH = 878;
+constexpr int kCanvasH = 932;
 constexpr int kPerfW = 512;
 constexpr int kPerfH = 192;
 constexpr UINT kTrayMsg = WM_APP + 1;
@@ -68,6 +68,7 @@ void write_vr_settings(const wivrn_win::StreamerConfig & c)
 		s->SetBool(sec, "tcp_only", c.tcp_only);
 		s->SetBool(sec, "perf_overlay", c.perf_overlay);
 		s->SetBool(sec, "fovea_rgb444", c.fovea_rgb444);
+		s->SetBool(sec, "fovea_debug_box", c.fovea_debug_box);
 	}
 	wivrn_win::save_config_file(get_config_path(), c);
 }
@@ -109,6 +110,7 @@ wivrn_win::StreamerConfig read_vr_settings()
 		c.tcp_only = rb("tcp_only", c.tcp_only);
 		c.perf_overlay = rb("perf_overlay", c.perf_overlay);
 		c.fovea_rgb444 = rb("fovea_rgb444", c.fovea_rgb444);
+		c.fovea_debug_box = rb("fovea_debug_box", c.fovea_debug_box);
 	}
 	return c;
 }
@@ -366,17 +368,19 @@ struct OverlayApp
 
 			if (ov && perf_tex && ov->CreateOverlay("wivrn.pyrowave.perf", "PyroWave Perf HUD", &perf_overlay) == vr::VROverlayError_None)
 			{
-				ov->SetOverlayWidthInMeters(perf_overlay, 0.42f);
-				ov->SetOverlayAlpha(perf_overlay, 0.88f);
+				// Parked directly below the 384x384 center fovea (~-8.2 deg top edge)
+				ov->SetOverlayWidthInMeters(perf_overlay, 0.36f);
+				ov->SetOverlayAlpha(perf_overlay, 0.92f);
+				ov->SetOverlaySortOrder(perf_overlay, 100);
 				vr::HmdMatrix34_t hud_xform{};
 				hud_xform.m[0][0] = 1.0f;
-				hud_xform.m[1][1] = 0.9659f; // ~15 deg upward tilt toward eyes
-				hud_xform.m[1][2] = 0.2588f;
-				hud_xform.m[2][1] = -0.2588f;
-				hud_xform.m[2][2] = 0.9659f;
+				hud_xform.m[1][1] = 0.9848f; // ~10 deg upward tilt toward eyes
+				hud_xform.m[1][2] = 0.1736f;
+				hud_xform.m[2][1] = -0.1736f;
+				hud_xform.m[2][2] = 0.9848f;
 				hud_xform.m[0][3] = 0.0f;
-				hud_xform.m[1][3] = -0.27f;  // lower FOV
-				hud_xform.m[2][3] = -1.15f;  // 1.15 m in front
+				hud_xform.m[1][3] = -0.22f;  // just below the center fovea
+				hud_xform.m[2][3] = -1.05f;  // 1.05 m in front
 				ov->SetOverlayTransformTrackedDeviceRelative(perf_overlay, vr::k_unTrackedDeviceIndex_Hmd, &hud_xform);
 			}
 		}
@@ -489,6 +493,7 @@ struct OverlayApp
 		        {"Peripheral Bitrate", b_bit, (cfg.bitrate_mbps - 20.0f) / 380.0f, 10, 11, true},
 		        {"RAW Fovea Size", b_fov_sz, cfg.fovea_raw_size / 768.0f, 12, 13, true},
 		        {"RAW Fovea Format", cfg.fovea_rgb444 ? "RGB 4:4:4 (24-bit)" : "NV12 4:2:0 (12-bit)", cfg.fovea_rgb444 ? 1.0f : 0.0f, 32, 33, true},
+		        {"RAW Fovea Debug Box", cfg.fovea_debug_box ? "ON (Highlight)" : "OFF", cfg.fovea_debug_box ? 1.0f : 0.0f, 34, 35, true},
 		        {"RAW Fovea Feather", b_fth, cfg.fovea_feather / 64.0f, 14, 15, true},
 		        {"CSF Nyquist (VR)", b_cpd, (cfg.cpd_nyquist - 8.0f) / 40.0f, 16, 17, true},
 		        {"Chroma CSF Scale", b_chr, (cfg.chroma_cpd_scale - 0.5f) / 2.5f, 18, 19, true},
@@ -579,6 +584,8 @@ struct OverlayApp
 			case 25: cfg.tcp_only = !cfg.tcp_only; break;
 			case 32:
 			case 33: cfg.fovea_rgb444 = !cfg.fovea_rgb444; break;
+			case 34:
+			case 35: cfg.fovea_debug_box = !cfg.fovea_debug_box; break;
 			case 30:
 			case 31:
 				cfg.perf_overlay = !cfg.perf_overlay;

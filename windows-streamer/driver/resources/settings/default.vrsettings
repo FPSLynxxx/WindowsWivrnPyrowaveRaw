@@ -14,6 +14,7 @@
     "universe_id": 30,
     "tcp_only": false,
     "perf_overlay": true,
-    "fovea_rgb444": true
+    "fovea_rgb444": true,
+    "fovea_debug_box": false
   }
 }

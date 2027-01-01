@@ -1,5 +1,7 @@
 #include "pyrowave_hybrid_encoder.h"
 
+#include <ppl.h>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -90,7 +92,8 @@ bool PyroWaveHybridEncoder::encode_rgba(
         float gaze_u,
         float gaze_v,
         std::vector<uint8_t> & out_wire_frame,
-        uint16_t frame_flags)
+        uint16_t frame_flags,
+        const float * pose_quat)
 {
 	const uint32_t w = params_.width;
 	const uint32_t h = params_.height;
@@ -101,40 +104,47 @@ bool PyroWaveHybridEncoder::encode_rgba(
 	const int g_off = 1;
 	const int b_off = is_bgra ? 0 : 2;
 
-	// Fast integer full-range BT.709 RGB -> NV12 (2x2 block chroma averaging)
-	for (uint32_t y = 0; y < h; y += 2)
-	{
-		const uint8_t * src0 = rgba + size_t(y) * row_pitch_bytes;
-		const uint8_t * src1 = rgba + size_t(y + 1) * row_pitch_bytes;
-		uint8_t * dy0 = y_plane + size_t(y) * w;
-		uint8_t * dy1 = y_plane + size_t(y + 1) * w;
-		uint8_t * duv = uv_plane + size_t(y / 2) * w;
-
-		for (uint32_t x = 0; x < w; x += 2)
+	// Multi-threaded full-range BT.709 RGB -> NV12 (64-row stripes across CPU cores via PPL)
+	const uint32_t block_rows = 64;
+	const uint32_t num_blocks = (h + block_rows - 1) / block_rows;
+	concurrency::parallel_for(uint32_t(0), num_blocks, [&](uint32_t blk) {
+		const uint32_t y_start = blk * block_rows;
+		const uint32_t y_end = std::min(y_start + block_rows, h);
+		for (uint32_t y = y_start; y < y_end; y += 2)
 		{
-			const uint8_t * p00 = src0 + x * 4;
-			const uint8_t * p01 = p00 + 4;
-			const uint8_t * p10 = src1 + x * 4;
-			const uint8_t * p11 = p10 + 4;
+			const uint8_t * src0 = rgba + size_t(y) * row_pitch_bytes;
+			const uint8_t * src1 = rgba + size_t(y + 1) * row_pitch_bytes;
+			uint8_t * dy0 = y_plane + size_t(y) * w;
+			uint8_t * dy1 = y_plane + size_t(y + 1) * w;
+			uint8_t * duv = uv_plane + size_t(y / 2) * w;
 
-			auto luma = [&](const uint8_t * p) -> uint8_t {
-				int r = p[r_off], g = p[g_off], b = p[b_off];
-				return clamp_u8((54 * r + 183 * g + 18 * b + 128) >> 8);
-			};
-			dy0[x] = luma(p00);
-			dy0[x + 1] = luma(p01);
-			dy1[x] = luma(p10);
-			dy1[x + 1] = luma(p11);
+			for (uint32_t x = 0; x < w; x += 2)
+			{
+				const uint8_t * p00 = src0 + x * 4;
+				const uint8_t * p01 = p00 + 4;
+				const uint8_t * p10 = src1 + x * 4;
+				const uint8_t * p11 = p10 + 4;
 
-			int r = (int(p00[r_off]) + p01[r_off] + p10[r_off] + p11[r_off] + 2) >> 2;
-			int g = (int(p00[g_off]) + p01[g_off] + p10[g_off] + p11[g_off] + 2) >> 2;
-			int b = (int(p00[b_off]) + p01[b_off] + p10[b_off] + p11[b_off] + 2) >> 2;
-			duv[x] = clamp_u8(((-29 * r - 99 * g + 128 * b + 128) >> 8) + 128);
-			duv[x + 1] = clamp_u8(((128 * r - 116 * g - 12 * b + 128) >> 8) + 128);
+				int r00 = p00[r_off], g00 = p00[g_off], b00 = p00[b_off];
+				int r01 = p01[r_off], g01 = p01[g_off], b01 = p01[b_off];
+				int r10 = p10[r_off], g10 = p10[g_off], b10 = p10[b_off];
+				int r11 = p11[r_off], g11 = p11[g_off], b11 = p11[b_off];
+
+				dy0[x]     = clamp_u8((54 * r00 + 183 * g00 + 18 * b00 + 128) >> 8);
+				dy0[x + 1] = clamp_u8((54 * r01 + 183 * g01 + 18 * b01 + 128) >> 8);
+				dy1[x]     = clamp_u8((54 * r10 + 183 * g10 + 18 * b10 + 128) >> 8);
+				dy1[x + 1] = clamp_u8((54 * r11 + 183 * g11 + 18 * b11 + 128) >> 8);
+
+				int r = (r00 + r01 + r10 + r11 + 2) >> 2;
+				int g = (g00 + g01 + g10 + g11 + 2) >> 2;
+				int b = (b00 + b01 + b10 + b11 + 2) >> 2;
+				duv[x]     = clamp_u8(((-29 * r - 99 * g + 128 * b + 128) >> 8) + 128);
+				duv[x + 1] = clamp_u8(((128 * r - 116 * g - 12 * b + 128) >> 8) + 128);
+			}
 		}
-	}
+	});
 
-	return encode_internal(nv12_scratch_.data(), rgba, row_pitch_bytes, is_bgra, gaze_u, gaze_v, out_wire_frame, frame_flags);
+	return encode_internal(nv12_scratch_.data(), rgba, row_pitch_bytes, is_bgra, gaze_u, gaze_v, out_wire_frame, frame_flags, pose_quat);
 }
 
 bool PyroWaveHybridEncoder::encode_nv12(
@@ -142,9 +152,10 @@ bool PyroWaveHybridEncoder::encode_nv12(
         float gaze_u,
         float gaze_v,
         std::vector<uint8_t> & out_wire_frame,
-        uint16_t frame_flags)
+        uint16_t frame_flags,
+        const float * pose_quat)
 {
-	return encode_internal(nv12, nullptr, 0, false, gaze_u, gaze_v, out_wire_frame, frame_flags);
+	return encode_internal(nv12, nullptr, 0, false, gaze_u, gaze_v, out_wire_frame, frame_flags, pose_quat);
 }
 
 bool PyroWaveHybridEncoder::encode_internal(
@@ -155,7 +166,8 @@ bool PyroWaveHybridEncoder::encode_internal(
         float gaze_u,
         float gaze_v,
         std::vector<uint8_t> & out_wire_frame,
-        uint16_t frame_flags)
+        uint16_t frame_flags,
+        const float * pose_quat)
 {
 	HybridEncodeParams local_params;
 	{
@@ -227,10 +239,17 @@ bool PyroWaveHybridEncoder::encode_internal(
 	else
 		frame_flags &= static_cast<uint16_t>(~PYROWAVE_FLAG_FOVEA_RGB8);
 
+	const bool has_pose_quat = (pose_quat != nullptr);
+	if (has_pose_quat)
+		frame_flags |= PYROWAVE_FLAG_HAS_POSE_QUAT;
+	else
+		frame_flags &= static_cast<uint16_t>(~PYROWAVE_FLAG_HAS_POSE_QUAT);
+
 	const size_t fovea_bytes = (fw > 0 && fh > 0)
 	                                   ? (use_rgb444 ? (size_t(fw) * fh * 3) : (size_t(fw) * fh * 3 / 2))
 	                                   : 0;
-	size_t total_wire = sizeof(uint32_t) * 2 + sizeof(uint16_t) * 6 + fovea_bytes;
+	const size_t pose_bytes = has_pose_quat ? (sizeof(float) * 4) : 0;
+	size_t total_wire = sizeof(uint32_t) * 2 + sizeof(uint16_t) * 6 + fovea_bytes + pose_bytes;
 	for (size_t i = 0; i < out_packets; ++i)
 		total_wire += sizeof(uint16_t) + packets_[i].size;
 
@@ -290,6 +309,12 @@ bool PyroWaveHybridEncoder::encode_internal(
 				dst += fw;
 			}
 		}
+	}
+
+	if (has_pose_quat)
+	{
+		std::memcpy(dst, pose_quat, sizeof(float) * 4);
+		dst += sizeof(float) * 4;
 	}
 
 	return true;

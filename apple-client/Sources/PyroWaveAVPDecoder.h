@@ -20,6 +20,14 @@ typedef struct PyroWaveFoveaRect {
     float tanBottom;
     float srcTan;
     uint32_t frameFlags;
+    float frameQuatW;
+    float frameQuatX;
+    float frameQuatY;
+    float frameQuatZ;
+    float curQuatW;
+    float curQuatX;
+    float curQuatY;
+    float curQuatZ;
     float pad1;
     float pad2;
 } PyroWaveFoveaRect;

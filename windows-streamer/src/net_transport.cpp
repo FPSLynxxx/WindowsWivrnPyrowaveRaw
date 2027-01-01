@@ -205,10 +205,10 @@ bool NetTransport::send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<
 			           sizeof(dst)) == SOCKET_ERROR)
 				return false;
 
-			// Micro-pace every 8 UDP packets (~15 us) to prevent Wi-Fi TX/RX burst drops
-			if (((idx + 1) & 7u) == 0u && idx + 1 < shard_count)
+			// Light micro-pace every 16 UDP packets (~4 us) to prevent Wi-Fi burst drops without throttling 90 Hz
+			if (((idx + 1) & 15u) == 0u && idx + 1 < shard_count)
 			{
-				const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(15);
+				const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(4);
 				while (std::chrono::steady_clock::now() < until)
 					YieldProcessor();
 			}

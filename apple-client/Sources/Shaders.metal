@@ -16,6 +16,14 @@ struct FoveaUniforms {
     float tanBottom;
     float srcTan;
     uint frameFlags;
+    float frameQuatW;
+    float frameQuatX;
+    float frameQuatY;
+    float frameQuatZ;
+    float curQuatW;
+    float curQuatX;
+    float curQuatY;
+    float curQuatZ;
     float pad1;
     float pad2;
 };
@@ -41,6 +49,21 @@ vertex VertexOut fullscreenVertex(uint vid [[vertex_id]]) {
     out.position = float4(pos[vid], 0.05, 1.0);
     out.uv = uv[vid];
     return out;
+}
+
+static inline float4 quatMul(float4 a, float4 b) {
+    // Quaternion layout: (x, y, z, w)
+    return float4(
+        a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+        a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+        a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+        a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z
+    );
+}
+
+static inline float3 quatRotate(float4 q, float3 v) {
+    float3 t = 2.0 * cross(q.xyz, v);
+    return v + q.w * t + cross(q.xyz, t);
 }
 
 static inline float3 bt709FullToRGB(float y, float cb, float cr) {
@@ -70,14 +93,30 @@ fragment float4 compositeEyeFragment(
         return float4(bg, 1.0);
     }
 
-    // If SteamVR rendered using Vision Pro's exact native asymmetric frustum (frameFlags bit 0),
-    // blit 1:1 with zero reprojection blur; otherwise reproject asymmetric tangents onto symmetric srcTan.
+    // Compute view ray on -Z=1 plane for this pixel using Vision Pro's calibrated asymmetric tangents
+    float tanX = mix(-u.tanLeft, u.tanRight, in.uv.x);
+    float tanY = mix(u.tanTop, -u.tanBottom, in.uv.y);
+
+    // GPU Rotational Asynchronous Timewarp (ATW): counter-rotate view ray by conj(q_frame) * q_cur
+    if ((u.frameFlags & 8u) != 0u) {
+        float4 qFrame = float4(u.frameQuatX, u.frameQuatY, u.frameQuatZ, u.frameQuatW);
+        float4 qCur   = float4(u.curQuatX, u.curQuatY, u.curQuatZ, u.curQuatW);
+        float4 qFrameConj = float4(-qFrame.xyz, qFrame.w);
+        float4 qDelta = normalize(quatMul(qFrameConj, qCur));
+        float3 rayFrame = quatRotate(qDelta, normalize(float3(tanX, tanY, -1.0)));
+        if (rayFrame.z >= -0.02) {
+            return float4(0.0, 0.0, 0.0, 1.0);
+        }
+        float invZ = 1.0 / (-rayFrame.z);
+        tanX = rayFrame.x * invZ;
+        tanY = rayFrame.y * invZ;
+    }
+
     float2 srcUV;
     if ((u.frameFlags & 1u) != 0u) {
-        srcUV = in.uv;
+        srcUV = float2((tanX + u.tanLeft) / max(u.tanLeft + u.tanRight, 1e-4),
+                       (u.tanTop - tanY) / max(u.tanTop + u.tanBottom, 1e-4));
     } else {
-        float tanX = mix(-u.tanLeft, u.tanRight, in.uv.x);
-        float tanY = mix(u.tanTop, -u.tanBottom, in.uv.y);
         srcUV = float2((tanX / u.srcTan) * 0.5 + 0.5,
                        (-tanY / u.srcTan) * 0.5 + 0.5);
     }
@@ -125,6 +164,15 @@ fragment float4 compositeEyeFragment(
                 cb = mix(cb, fcbcr.x, alpha);
                 cr = mix(cr, fcbcr.y, alpha);
                 rgb = bt709FullToRGB(y, cb, cr);
+            }
+
+            // Optional 3 px bright cyan/green debug highlight box around exact RAW fovea rect
+            if ((u.frameFlags & 4u) != 0u) {
+                float edgeDist = min(min(rx, float(u.fw) - 1.0 - rx),
+                                     min(ry, float(u.fh) - 1.0 - ry));
+                if (edgeDist < 3.0) {
+                    rgb = float3(0.10, 1.00, 0.55);
+                }
             }
         }
     }
