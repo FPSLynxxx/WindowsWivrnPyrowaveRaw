@@ -289,9 +289,10 @@ public:
 		uint16_t eff_feather = cfg_.fovea_feather;
 		float eff_cpd = cfg_.cpd_nyquist;
 		float eff_chroma = cfg_.chroma_cpd_scale;
-		// Both Steam Frame (pyrowave_decoder.cpp) and Apple Vision Pro now natively support RGB 4:4:4 + Parafoveal Warp!
+		// Apple Vision Pro unwarps in a Metal GPU shader (~0.2 ms); Steam Frame's current CPU unwarp
+		// blocks network_thread for ~25-40 ms at high res, causing UDP rmem_max shard drops.
 		bool eff_rgb444 = cfg_.fovea_rgb444;
-		bool eff_warp = cfg_.fovea_warp;
+		bool eff_warp = wivrn_mode ? false : cfg_.fovea_warp;
 
 		if (wivrn_mode && net_)
 		{
