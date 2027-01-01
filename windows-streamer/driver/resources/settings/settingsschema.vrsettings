@@ -35,14 +35,10 @@
         "control": "slider",
         "label": "Peripheral Bitrate (Mbps — both eyes combined)",
         "text": "Target bitrate for the PyroWave wavelet peripheral stream (both eyes combined). Higher values improve edge sharpness outside the RAW fovea.",
-        "explainer": "Total PyroWave peripheral bitrate across both eyes (excludes uncompressed RAW fovea). Recommended: 150–300 Mbps on Wi-Fi 6E/7.",
         "min": 20,
         "max": 600,
         "step": 10,
-        "decimals": 0,
-        "requires": {
-          "/settings/driver_wivrn_pyrowave/quality_preset": 3
-        }
+        "decimals": 0
       },
       {
         "name": "/settings/driver_wivrn_pyrowave/fovea_enabled",
@@ -58,14 +54,10 @@
             "control": "slider",
             "label": "RAW Fovea Size (px — lossless center, def: 256)",
             "text": "Width and height in pixels of the uncompressed, bit-exact lossless fovea square centered on your gaze.",
-            "explainer": "Uncompressed gaze patch size per eye. Recommended: 256 px (~350–450 Mbps total @ 90 Hz).",
             "min": 128,
             "max": 512,
             "step": 32,
-            "decimals": 0,
-            "requires": {
-              "/settings/driver_wivrn_pyrowave/quality_preset": 3
-            }
+            "decimals": 0
           },
           {
             "name": "/settings/driver_wivrn_pyrowave/fovea_debug_box",
@@ -172,9 +164,20 @@
         "type": "bool",
         "control": "toggle",
         "label": "Auto Wi-Fi Bandwidth Guard",
-        "text": "Automatically caps peripheral bitrate so Peripheral + RAW Fovea stays under 520 Mbps to prevent Wi-Fi UDP burst drops.",
-        "explainer": "Prevents UDP packet drops / purple flashes when combining high bitrate with a large RAW fovea.",
-        "advanced_only": true
+        "text": "Automatically caps peripheral bitrate so Peripheral + RAW Fovea stays under your Wi-Fi Bandwidth Limit to prevent UDP burst drops.",
+        "advanced_only": true,
+        "on_subsection": [
+          {
+            "name": "/settings/driver_wivrn_pyrowave/max_total_mbps",
+            "type": "int",
+            "control": "slider",
+            "label": "Max Total Wi-Fi Bandwidth (Mbps — def: 520)",
+            "min": 200,
+            "max": 900,
+            "step": 20,
+            "decimals": 0
+          }
+        ]
       },
       {
         "name": "/settings/driver_wivrn_pyrowave/cpd_nyquist",

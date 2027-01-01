@@ -20,6 +20,7 @@
     "enable_haptics": true,
     "haptic_strength": 1.0,
     "auto_bandwidth_guard": true,
+    "max_total_mbps": 520,
     "fovea_rgb444": true,
     "fovea_debug_box": false,
     "fovea_warp": true,

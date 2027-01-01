@@ -103,6 +103,7 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.enable_haptics = read_b("enable_haptics", c.enable_haptics);
 	c.haptic_strength = std::clamp(read_f("haptic_strength", c.haptic_strength), 0.1f, 1.5f);
 	c.auto_bandwidth_guard = read_b("auto_bandwidth_guard", c.auto_bandwidth_guard);
+	c.max_total_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("max_total_mbps", c.max_total_mbps), 200, 900));
 	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
 	c.fovea_debug_box = read_b("fovea_debug_box", c.fovea_debug_box);
 	c.fovea_warp = read_b("fovea_warp", c.fovea_warp);
@@ -296,12 +297,12 @@ public:
 		if (!cfg_.fovea_enabled)
 			eff_fovea = 0;
 
-		// Auto Wi-Fi Bandwidth Guard: keep Peripheral + RAW Fovea <= 520 Mbps to avoid UDP burst drops
+		// Auto Wi-Fi Bandwidth Guard: keep Peripheral + RAW Fovea <= max_total_mbps to avoid UDP burst drops
 		if (cfg_.auto_bandwidth_guard && eff_fovea > 0)
 		{
 			const double bpp = eff_rgb444 ? 3.0 : 1.5;
 			const double raw_mbps = (double(eff_fovea) * eff_fovea * bpp * 2.0 * 8.0 * cfg_.refresh_hz) / 1e6;
-			const double max_periph = std::max(40.0, 520.0 - raw_mbps);
+			const double max_periph = std::max(40.0, double(cfg_.max_total_mbps) - raw_mbps);
 			if (eff_mbps > static_cast<uint32_t>(max_periph))
 				eff_mbps = static_cast<uint32_t>(max_periph);
 		}
@@ -373,15 +374,19 @@ public:
 			{
 				last_settings_poll_ = now;
 				auto next = load_steamvr_settings(cfg_);
+				const bool preset_changed = (next.quality_preset != cfg_.quality_preset);
+				const bool manual_slider_changed =
+				        (next.bitrate_mbps != cfg_.bitrate_mbps) ||
+				        (next.fovea_raw_size != cfg_.fovea_raw_size);
 				const bool enc_changed =
-				        next.quality_preset != cfg_.quality_preset ||
-				        next.bitrate_mbps != cfg_.bitrate_mbps ||
+				        preset_changed ||
+				        manual_slider_changed ||
 				        next.fovea_enabled != cfg_.fovea_enabled ||
-				        next.fovea_raw_size != cfg_.fovea_raw_size ||
 				        next.fovea_feather != cfg_.fovea_feather ||
 				        next.fovea_rgb444 != cfg_.fovea_rgb444 ||
 				        next.fovea_warp != cfg_.fovea_warp ||
 				        next.auto_bandwidth_guard != cfg_.auto_bandwidth_guard ||
+				        next.max_total_mbps != cfg_.max_total_mbps ||
 				        std::abs(next.cpd_nyquist - cfg_.cpd_nyquist) > 1e-3f ||
 				        std::abs(next.chroma_cpd_scale - cfg_.chroma_cpd_scale) > 1e-3f;
 				if (enc_changed)
@@ -394,10 +399,32 @@ public:
 					cfg_.fovea_rgb444 = next.fovea_rgb444;
 					cfg_.fovea_warp = next.fovea_warp;
 					cfg_.auto_bandwidth_guard = next.auto_bandwidth_guard;
+					cfg_.max_total_mbps = next.max_total_mbps;
 					cfg_.cpd_nyquist = next.cpd_nyquist;
 					cfg_.chroma_cpd_scale = next.chroma_cpd_scale;
+
+					// Sync preset <-> sliders bidirectionally so sliders always reflect live values
+					if (preset_changed && cfg_.quality_preset != 3)
+					{
+						if (cfg_.quality_preset == 0) { cfg_.bitrate_mbps = 120; cfg_.fovea_raw_size = 192; }
+						else if (cfg_.quality_preset == 1) { cfg_.bitrate_mbps = 180; cfg_.fovea_raw_size = 256; }
+						else if (cfg_.quality_preset == 2) { cfg_.bitrate_mbps = 300; cfg_.fovea_raw_size = 320; }
+						if (auto * s = vr::VRSettings())
+						{
+							s->SetInt32(wivrn_win::kVrSettingsSection, "bitrate_mbps", static_cast<int32_t>(cfg_.bitrate_mbps));
+							s->SetInt32(wivrn_win::kVrSettingsSection, "fovea_raw_size", static_cast<int32_t>(cfg_.fovea_raw_size));
+						}
+					}
+					else if (!preset_changed && manual_slider_changed && cfg_.quality_preset != 3)
+					{
+						cfg_.quality_preset = 3;
+						if (auto * s = vr::VRSettings())
+							s->SetInt32(wivrn_win::kVrSettingsSection, "quality_preset", 3);
+					}
+
 					apply_effective_encoder_params(last_wivrn_mode_);
 					drv_log("HotReload: preset=" + std::to_string(cfg_.quality_preset) +
+					        " bitrate=" + std::to_string(cfg_.bitrate_mbps) + "Mbps" +
 					        " fovea=" + std::to_string(eff_fovea_size_) + "px rgb444=" + (eff_rgb444_ ? "1" : "0"));
 				}
 				if (next.stream_audio != cfg_.stream_audio)
