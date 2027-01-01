@@ -338,6 +338,11 @@ BatteryState NetTransport::battery(int idx) const
 	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->battery(idx) : BatteryState{};
 }
 
+EyeLocalPose NetTransport::eye_local_pose(int eye) const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->eye_local_pose(eye) : EyeLocalPose{};
+}
+
 void NetTransport::send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude)
 {
 	if (connected_.load() && is_wivrn_client_.load() && wivrn_)

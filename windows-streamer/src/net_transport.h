@@ -52,6 +52,13 @@ struct BatteryState
 	bool charging = false;
 };
 
+struct EyeLocalPose
+{
+	bool valid = false;
+	float pos[3] = {};
+	float quat[4] = {0.0f, 0.0f, 0.0f, 1.0f}; // x, y, z, w (OpenXR order)
+};
+
 struct WiVRnClientInfo
 {
 	uint32_t eye_width = 0;
@@ -127,10 +134,11 @@ public:
 	float rtt_ms() const;
 	float congestion_scale() const;
 
-	/// Live auto-synced headset telemetry (refresh rate, proximity, HMD/L/R battery).
+	/// Live auto-synced headset telemetry (refresh rate, proximity, HMD/L/R battery, eye-to-head canting).
 	float live_refresh_hz() const;
 	bool user_present() const;
 	BatteryState battery(int idx) const; // 0=HMD, 1=Left, 2=Right
+	EyeLocalPose eye_local_pose(int eye) const; // 0=Left, 1=Right
 
 	/// Returns human-readable peer IPv4 string (e.g. "192.168.1.142") when connected.
 	std::string peer_ip_string() const;

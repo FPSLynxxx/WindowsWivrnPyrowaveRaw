@@ -80,6 +80,19 @@ public:
 		std::lock_guard<std::mutex> lk(telemetry_mtx_);
 		return battery_[idx];
 	}
+	EyeLocalPose eye_local_pose(int eye) const
+	{
+		if (eye < 0 || eye > 1)
+			return {};
+		std::lock_guard<std::mutex> lk(telemetry_mtx_);
+		EyeLocalPose out{};
+		if (!has_cached_views_)
+			return out;
+		out.valid = true;
+		for (int i = 0; i < 3; ++i) out.pos[i] = cached_views_[eye].pos[i];
+		for (int i = 0; i < 4; ++i) out.quat[i] = cached_views_[eye].quat[i];
+		return out;
+	}
 
 	bool is_active() const { return active_.load(); }
 	void close();

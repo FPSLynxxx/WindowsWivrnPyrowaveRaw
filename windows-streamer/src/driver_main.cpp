@@ -550,6 +550,50 @@ public:
 						        "," + std::to_string(hp.eye_tangents[0][2]) + "," + std::to_string(hp.eye_tangents[0][3]) + "]");
 					}
 				}
+				// Auto-sync exact per-eye EyeToHead 3x4 transforms (IPD + 3D offset + lens canting quaternion)
+				{
+					const auto eL = net_->eye_local_pose(0);
+					const auto eR = net_->eye_local_pose(1);
+					if (eL.valid && eR.valid)
+					{
+						bool e2h_changed = !has_last_eye_local_;
+						if (!e2h_changed)
+						{
+							for (int i = 0; i < 3; ++i)
+								if (std::abs(eL.pos[i] - last_eye_local_[0].pos[i]) > 0.0005f ||
+								    std::abs(eR.pos[i] - last_eye_local_[1].pos[i]) > 0.0005f)
+									e2h_changed = true;
+							for (int i = 0; i < 4; ++i)
+								if (std::abs(eL.quat[i] - last_eye_local_[0].quat[i]) > 0.0005f ||
+								    std::abs(eR.quat[i] - last_eye_local_[1].quat[i]) > 0.0005f)
+									e2h_changed = true;
+						}
+						if (e2h_changed)
+						{
+							has_last_eye_local_ = true;
+							last_eye_local_[0] = eL;
+							last_eye_local_[1] = eR;
+							auto to_m34 = [](const wivrn_win::EyeLocalPose & ep) -> vr::HmdMatrix34_t {
+								float x = ep.quat[0], y = ep.quat[1], z = ep.quat[2], w = ep.quat[3];
+								const float len = std::sqrt(x * x + y * y + z * z + w * w);
+								if (len > 1e-5f) { x /= len; y /= len; z /= len; w /= len; }
+								else { x = y = z = 0.0f; w = 1.0f; }
+								const float xx = x * x, yy = y * y, zz = z * z;
+								const float xy = x * y, xz = x * z, yz = y * z;
+								const float wx = w * x, wy = w * y, wz = w * z;
+								vr::HmdMatrix34_t m{};
+								m.m[0][0] = 1.0f - 2.0f * (yy + zz); m.m[0][1] = 2.0f * (xy - wz);        m.m[0][2] = 2.0f * (xz + wy);        m.m[0][3] = ep.pos[0];
+								m.m[1][0] = 2.0f * (xy + wz);        m.m[1][1] = 1.0f - 2.0f * (xx + zz); m.m[1][2] = 2.0f * (yz - wx);        m.m[1][3] = ep.pos[1];
+								m.m[2][0] = 2.0f * (xz - wy);        m.m[2][1] = 2.0f * (yz + wx);        m.m[2][2] = 1.0f - 2.0f * (xx + yy); m.m[2][3] = ep.pos[2];
+								return m;
+							};
+							vr::VRServerDriverHost()->SetDisplayEyeToHead(object_id_, to_m34(eL), to_m34(eR));
+							drv_log("AutoSync EyeToHead: Lpos=[" + std::to_string(eL.pos[0]) + "," + std::to_string(eL.pos[1]) + "," + std::to_string(eL.pos[2]) +
+							        "] Lq=[" + std::to_string(eL.quat[0]) + "," + std::to_string(eL.quat[1]) + "," + std::to_string(eL.quat[2]) + "," + std::to_string(eL.quat[3]) +
+							        "] Rq=[" + std::to_string(eR.quat[0]) + "," + std::to_string(eR.quat[1]) + "," + std::to_string(eR.quat[2]) + "," + std::to_string(eR.quat[3]) + "]");
+						}
+					}
+				}
 				// Auto-sync Refresh Rate (Hz) from headset
 				const float live_hz = net_->live_refresh_hz();
 				if (live_hz > 30.0f && live_hz <= 240.0f && std::abs(live_hz - cfg_.refresh_hz) > 0.5f)
@@ -937,6 +981,8 @@ private:
 	float last_periph_mbps_ = 0.0f;
 	float last_client_ipd_ = 0.0f;
 	float last_fov_tangents_[2][4] = {};
+	bool has_last_eye_local_ = false;
+	wivrn_win::EyeLocalPose last_eye_local_[2]{};
 	float last_hmd_bat_ = -1.0f;
 	bool last_hmd_charging_ = false;
 	bool last_wivrn_mode_ = false;
