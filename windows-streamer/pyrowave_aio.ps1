@@ -26,6 +26,7 @@ param(
     [Nullable[bool]]$DebugBox = $null,
     [Nullable[bool]]$PerfOverlay = $null,
     [Nullable[bool]]$TcpOnly = $null,
+    [string]$SteamVRPath = "",
     [switch]$PurgeConfig
 )
 
@@ -40,25 +41,102 @@ $AppDataDir = Join-Path $env:APPDATA "WiVRnPyroWave"
 $ConfigPath = Join-Path $AppDataDir "config.json"
 
 function Find-SteamVRDir {
-    $candidates = @(
-        "C:\Program Files (x86)\Steam\steamapps\common\SteamVR",
-        "C:\Program Files\Steam\steamapps\common\SteamVR",
-        "D:\SteamLibrary\steamapps\common\SteamVR",
-        "E:\SteamLibrary\steamapps\common\SteamVR"
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path (Join-Path $c "bin\win64\vrpathreg.exe")) { return $c }
+    # 0. Explicit -SteamVRPath override
+    if ($SteamVRPath -and (Test-Path (Join-Path $SteamVRPath "bin\win64\vrpathreg.exe"))) {
+        return $SteamVRPath
     }
+
+    # 1. Authoritative OpenVR runtime path from %LOCALAPPDATA%\openvr\openvrpaths.vrpath
+    $vrpathFile = Join-Path $env:LOCALAPPDATA "openvr\openvrpaths.vrpath"
+    if (Test-Path $vrpathFile) {
+        try {
+            $vp = Get-Content $vrpathFile -Raw | ConvertFrom-Json
+            foreach ($rt in @($vp.runtime)) {
+                if ($rt -and (Test-Path (Join-Path $rt "bin\win64\vrpathreg.exe"))) {
+                    return $rt
+                }
+            }
+        } catch {}
+    }
+
+    # 2. Steam Registry + steamapps\libraryfolders.vdf (finds SteamVR on any drive like S:\)
+    $steamRoots = @()
+    foreach ($regPath in @("HKCU:\Software\Valve\Steam", "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam", "HKLM:\SOFTWARE\Valve\Steam")) {
+        try {
+            $sp = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).SteamPath
+            if (-not $sp) { $sp = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).InstallPath }
+            if ($sp) { $steamRoots += ($sp -replace '/', '\') }
+        } catch {}
+    }
+
+    $libRoots = [System.Collections.Generic.List[string]]::new()
+    foreach ($sr in $steamRoots) {
+        if ($sr -and (Test-Path $sr)) {
+            $libRoots.Add($sr)
+            $vdf = Join-Path $sr "steamapps\libraryfolders.vdf"
+            if (Test-Path $vdf) {
+                foreach ($m in [regex]::Matches((Get-Content $vdf -Raw), '"path"\s+"([^"]+)"')) {
+                    $lp = $m.Groups[1].Value -replace '\\\\', '\'
+                    if (Test-Path $lp) { $libRoots.Add($lp) }
+                }
+            }
+        }
+    }
+    foreach ($lr in ($libRoots | Select-Object -Unique)) {
+        $cand = Join-Path $lr "steamapps\common\SteamVR"
+        if (Test-Path (Join-Path $cand "bin\win64\vrpathreg.exe")) { return $cand }
+    }
+
+    # 3. Scan all mounted drives (C:\ through Z:\, including S:\)
+    foreach ($drv in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        $r = $drv.Root
+        foreach ($sub in @(
+            "SteamVR",
+            "Steam\steamapps\common\SteamVR",
+            "SteamLibrary\steamapps\common\SteamVR",
+            "Program Files (x86)\Steam\steamapps\common\SteamVR",
+            "Program Files\Steam\steamapps\common\SteamVR",
+            "Games\Steam\steamapps\common\SteamVR",
+            "Games\SteamLibrary\steamapps\common\SteamVR"
+        )) {
+            $cand = Join-Path $r $sub
+            if (Test-Path (Join-Path $cand "bin\win64\vrpathreg.exe")) { return $cand }
+        }
+    }
+
     return $null
 }
 
 function Find-SteamConfigDir {
-    $candidates = @(
-        "C:\Program Files (x86)\Steam\config",
-        "C:\Program Files\Steam\config"
-    )
-    foreach ($c in $candidates) {
-        if (Test-Path $c) { return $c }
+    # 1. Authoritative OpenVR config path from openvrpaths.vrpath
+    $vrpathFile = Join-Path $env:LOCALAPPDATA "openvr\openvrpaths.vrpath"
+    if (Test-Path $vrpathFile) {
+        try {
+            $vp = Get-Content $vrpathFile -Raw | ConvertFrom-Json
+            foreach ($cfgDir in @($vp.config)) {
+                if ($cfgDir -and (Test-Path $cfgDir)) { return $cfgDir }
+            }
+        } catch {}
+    }
+
+    # 2. Steam Registry
+    foreach ($regPath in @("HKCU:\Software\Valve\Steam", "HKLM:\SOFTWARE\WOW6432Node\Valve\Steam", "HKLM:\SOFTWARE\Valve\Steam")) {
+        try {
+            $sp = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).SteamPath
+            if (-not $sp) { $sp = (Get-ItemProperty -Path $regPath -ErrorAction SilentlyContinue).InstallPath }
+            if ($sp) {
+                $cand = Join-Path ($sp -replace '/', '\') "config"
+                if (Test-Path $cand) { return $cand }
+            }
+        } catch {}
+    }
+
+    # 3. Scan all drives
+    foreach ($drv in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) {
+        foreach ($sub in @("Program Files (x86)\Steam\config", "Program Files\Steam\config", "Steam\config", "Games\Steam\config")) {
+            $cand = Join-Path $drv.Root $sub
+            if (Test-Path $cand) { return $cand }
+        }
     }
     return $null
 }
