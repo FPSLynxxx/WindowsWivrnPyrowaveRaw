@@ -26,6 +26,7 @@ typedef struct PyroWaveFoveaRect {
 @property (nonatomic, readonly, nullable) id<MTLTexture> foveaY;
 @property (nonatomic, readonly, nullable) id<MTLTexture> foveaUV;
 @property (nonatomic, readonly) PyroWaveFoveaRect lastFoveaRect;
+@property (nonatomic, readonly) uint32_t lastFoveaAvgY;
 
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device
                                   width:(uint32_t)width

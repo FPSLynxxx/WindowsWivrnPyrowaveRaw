@@ -200,7 +200,10 @@ final class VRStreamRenderer {
             let hasAnchor = (drawable.deviceAnchor != nil)
             let v0 = drawable.views.first?.textureMap.viewport
             let vpStr = v0.map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"
-            AVPLogger.shared.log("renderTick=\(renderTick) views=\(drawable.views.count) vp=\(vpStr) anchor=\(hasAnchor) decOk=\(decodeOkCount) decFail=\(decodeFailCount)")
+            let r0 = decoders[0]?.lastFoveaRect
+            let avgY0 = decoders[0]?.lastFoveaAvgY ?? 0
+            let fStr = r0.map { "(\($0.fx),\($0.fy) \($0.fw)x\($0.fh) has=\($0.hasFrame) avgY=\(avgY0))" } ?? "nil"
+            AVPLogger.shared.log("tick=\(renderTick) views=\(drawable.views.count) vp=\(vpStr) anc=\(hasAnchor) decOk=\(decodeOkCount) fov=\(fStr)")
         }
 
         // 3. Composite peripheral wavelet + bit-exact RAW fovea into each Vision Pro eye slice

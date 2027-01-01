@@ -101,6 +101,19 @@ fragment float4 compositeEyeFragment(
         }
     }
 
+    // Draw a subtle 2px cyan border around the 384x384 RAW fovea box so we can verify rendering & alignment
+    if (u.fw > 0 && u.fh > 0) {
+        float px = in.uv.x * float(u.eyeWidth);
+        float py = in.uv.y * float(u.eyeHeight);
+        float rx = px - float(u.fx);
+        float ry = py - float(u.fy);
+        if (rx >= 0.0 && rx < float(u.fw) && ry >= 0.0 && ry < float(u.fh)) {
+            if (rx < 3.0 || rx > float(u.fw) - 3.0 || ry < 3.0 || ry > float(u.fh) - 3.0) {
+                return float4(0.0, 1.0, 0.8, 1.0);
+            }
+        }
+    }
+
     float3 rgb = bt709FullToRGB(y, cb, cr);
     return float4(rgb, 1.0);
 }

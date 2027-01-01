@@ -181,6 +181,15 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
                           withBytes:wire + off + foveaYBytes
                         bytesPerRow:fw];
 
+            uint64_t ySum = 0;
+            uint32_t yCnt = 0;
+            const uint8_t *fyPtr = wire + off;
+            for (size_t i = 0; i < foveaYBytes; i += 64) {
+                ySum += fyPtr[i];
+                yCnt++;
+            }
+            _lastFoveaAvgY = yCnt > 0 ? (uint32_t)(ySum / yCnt) : 0;
+
             rect.fx = fx;
             rect.fy = fy;
             rect.fw = fw;
