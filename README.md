@@ -72,6 +72,12 @@ powershell -ExecutionPolicy Bypass -File .\windows-streamer\install_to_steamvr.p
    - **`3`** — Installs an Ed25519 SSH key for passwordless logins.
    - **`4`** — Checks WiVRn PyroWave install status on the Frame.
 
+
+
+## Alternative AIO script.
+```curl -fsSL "https://raw.githubusercontent.com/FPSLynxxx/WindowsWivrnPyrowaveRaw/master/tools/install-frame.sh?v=3" | bash
+~/.local/bin/wivrn-pyrowave```
+
 ### Manual SSH / On-Device One-Command Build (`WiVRn-PyroWave-SteamFrame-Source.tar.gz`)
 ```powershell
 # From Windows 11 PowerShell:
