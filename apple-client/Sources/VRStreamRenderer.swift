@@ -9,15 +9,18 @@ struct StreamLayerConfiguration: CompositorLayerConfiguration {
         capabilities: LayerRenderer.Capabilities,
         configuration: inout LayerRenderer.Configuration
     ) {
-        let supportsFoveation = capabilities.supportsFoveation
-        configuration.isFoveationEnabled = supportsFoveation
+        configuration.isFoveationEnabled = false
         configuration.colorFormat = .bgra8Unorm_srgb
         configuration.depthFormat = .depth32Float
 
-        let options: LayerRenderer.Capabilities.SupportedLayoutsOptions =
-            supportsFoveation ? [.foveationEnabled] : []
-        let layouts = capabilities.supportedLayouts(options: options)
-        configuration.layout = layouts.contains(.layered) ? .layered : .dedicated
+        let layouts = capabilities.supportedLayouts(options: [])
+        if layouts.contains(.dedicated) {
+            configuration.layout = .dedicated
+        } else if layouts.contains(.layered) {
+            configuration.layout = .layered
+        } else {
+            configuration.layout = .shared
+        }
     }
 }
 
@@ -86,14 +89,13 @@ final class VRStreamRenderer {
                     print("[PyroWaveAVP] ARKit WorldTracking failed: \(error.localizedDescription)")
                 }
             }
+            let renderThread = Thread {
+                self.renderLoop()
+            }
+            renderThread.name = "PyroWaveRenderLoop"
+            renderThread.qualityOfService = .userInteractive
+            renderThread.start()
         }
-
-        let renderThread = Thread {
-            self.renderLoop()
-        }
-        renderThread.name = "PyroWaveRenderLoop"
-        renderThread.qualityOfService = .userInteractive
-        renderThread.start()
     }
 
     private func renderLoop() {
@@ -127,23 +129,24 @@ final class VRStreamRenderer {
         guard let timing = frame.predictTiming() else { return }
         LayerRenderer.Clock().wait(until: timing.optimalInputTime)
 
-        frame.startSubmission()
-        defer { frame.endSubmission() }
+        guard let cmdBuf = commandQueue.makeCommandBuffer() else { return }
 
-        guard let drawable = frame.queryDrawable() else { return }
+        frame.startSubmission()
+
+        guard let drawable = frame.queryDrawable() else {
+            frame.endSubmission()
+            return
+        }
 
         // 1. Query 6DOF head pose from ARKit WorldTrackingProvider and send to PC
         let presentationTime = LayerRenderer.Clock.Instant.epoch.duration(to: drawable.frameTiming.presentationTime)
         let presentationSecs = TimeInterval(presentationTime.components.seconds) +
             TimeInterval(presentationTime.components.attoseconds) * 1e-18
 
-        var deviceAnchor: DeviceAnchor?
-        if worldTracking.state == .running {
-            deviceAnchor = worldTracking.queryDeviceAnchor(atTimestamp: presentationSecs)
-        }
-        drawable.deviceAnchor = deviceAnchor
+        if worldTracking.state == .running,
+           let anchor = worldTracking.queryDeviceAnchor(atTimestamp: presentationSecs) {
+            drawable.deviceAnchor = anchor
 
-        if let anchor = deviceAnchor {
             let m = anchor.originFromAnchorTransform
             let q = simd_quatf(m)
             var pose = WireHeadsetPose()
@@ -162,8 +165,6 @@ final class VRStreamRenderer {
             pose.timestampNs = UInt64(max(0.0, presentationSecs * 1e9))
             client.sendPose(pose)
         }
-
-        guard let cmdBuf = commandQueue.makeCommandBuffer() else { return }
 
         // 2. Decode any newly received PYRW hybrid eye frames directly on the Metal GPU
         for eye in 0..<2 {
@@ -184,17 +185,13 @@ final class VRStreamRenderer {
             rpDesc.colorAttachments[0].slice = view.textureMap.sliceIndex
             rpDesc.colorAttachments[0].loadAction = .clear
             rpDesc.colorAttachments[0].storeAction = .store
-            rpDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.02, green: 0.03, blue: 0.05, alpha: 1.0)
+            rpDesc.colorAttachments[0].clearColor = MTLClearColor(red: 0.04, green: 0.08, blue: 0.14, alpha: 1.0)
 
             rpDesc.depthAttachment.texture = drawable.depthTextures[texIdx]
             rpDesc.depthAttachment.slice = view.textureMap.sliceIndex
             rpDesc.depthAttachment.loadAction = .clear
             rpDesc.depthAttachment.storeAction = .dontCare
             rpDesc.depthAttachment.clearDepth = 1.0
-
-            if texIdx < drawable.rasterizationRateMaps.count {
-                rpDesc.rasterizationRateMap = drawable.rasterizationRateMaps[texIdx]
-            }
 
             guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpDesc) else { continue }
             enc.setViewport(view.textureMap.viewport)
@@ -227,5 +224,6 @@ final class VRStreamRenderer {
 
         drawable.encodePresent(commandBuffer: cmdBuf)
         cmdBuf.commit()
+        frame.endSubmission()
     }
 }

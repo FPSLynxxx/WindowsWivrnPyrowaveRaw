@@ -11,14 +11,16 @@
 
 #include <openvr_driver.h>
 
-#include <d3d11.h>
+#include <d3d11_1.h>
 #include <dxgi.h>
 #include <windows.h>
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <vector>
@@ -26,12 +28,24 @@
 namespace
 {
 
-std::string get_config_path()
+std::string get_config_dir()
 {
 	char appdata[MAX_PATH]{};
 	if (GetEnvironmentVariableA("APPDATA", appdata, MAX_PATH) > 0)
-		return std::string(appdata) + "\\WiVRnPyroWave\\config.json";
-	return "wivrn_pyrowave_windows.json";
+		return std::string(appdata) + "\\WiVRnPyroWave";
+	return ".";
+}
+
+std::string get_config_path()
+{
+	return get_config_dir() + "\\config.json";
+}
+
+void drv_log(const std::string & msg)
+{
+	std::ofstream f(get_config_dir() + "\\driver.log", std::ios::app);
+	if (f.is_open())
+		f << msg << "\n";
 }
 
 class PyroWaveHmdDriver final : public vr::ITrackedDeviceServerDriver,
@@ -61,9 +75,14 @@ public:
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserHeadToEyeDepthMeters_Float, 0.015f);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_DisplayFrequency_Float, cfg_.refresh_hz);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_SecondsFromVsyncToPhotons_Float, 0.011f);
-		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, 2);
+		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, 30);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_IsOnDesktop_Bool, false);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_DisplayDebugMode_Bool, false);
+		vr::VRProperties()->SetBoolProperty(props, vr::Prop_ContainsProximitySensor_Bool, true);
+		vr::VRProperties()->SetBoolProperty(props, vr::Prop_HasDisplayComponent_Bool, true);
+		vr::VRDriverInput()->CreateBooleanComponent(props, "/proximity", &proximity_handle_);
+		vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
+		drv_log("Activate: HMD activated, universe=30, eye=" + std::to_string(cfg_.eye_width) + "x" + std::to_string(cfg_.eye_height));
 
 		// Create local D3D11 device for opening SteamVR's shared backbuffer handle
 		D3D_FEATURE_LEVEL fl = D3D_FEATURE_LEVEL_11_0;
@@ -159,14 +178,28 @@ public:
 		pose.vecPosition[0] = hp.pos[0];
 		pose.vecPosition[1] = hp.pos[1];
 		pose.vecPosition[2] = hp.pos[2];
-		pose.qRotation = {hp.quat[0], hp.quat[1], hp.quat[2], hp.quat[3]};
+		double qw = hp.quat[0], qx = hp.quat[1], qy = hp.quat[2], qz = hp.quat[3];
+		double qlen = std::sqrt(qw * qw + qx * qx + qy * qy + qz * qz);
+		if (qlen > 1e-4)
+		{
+			qw /= qlen; qx /= qlen; qy /= qlen; qz /= qlen;
+		}
+		else
+		{
+			qw = 1.0; qx = qy = qz = 0.0;
+		}
+		pose.qRotation = {qw, qx, qy, qz};
 		return pose;
 	}
 
 	void RunFrame()
 	{
 		if (object_id_ != vr::k_unTrackedDeviceIndexInvalid)
+		{
 			vr::VRServerDriverHost()->TrackedDevicePoseUpdated(object_id_, GetPose(), sizeof(vr::DriverPose_t));
+			if (proximity_handle_ != vr::k_ulInvalidInputComponentHandle)
+				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
+		}
 	}
 
 	// ── IVRDisplayComponent ──────────────────────────────────────────────────
@@ -230,9 +263,32 @@ public:
 
 		ID3D11Texture2D * shared_tex = nullptr;
 		HANDLE h = reinterpret_cast<HANDLE>(pPresentInfo->backbufferTextureHandle);
-		if (FAILED(d3d_device_->OpenSharedResource(h, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&shared_tex))) ||
-		    !shared_tex)
+		HRESULT hr = d3d_device_->OpenSharedResource(h, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&shared_tex));
+		if (FAILED(hr) || !shared_tex)
+		{
+			ID3D11Device1 * dev1 = nullptr;
+			if (SUCCEEDED(d3d_device_->QueryInterface(__uuidof(ID3D11Device1), reinterpret_cast<void **>(&dev1))) && dev1)
+			{
+				hr = dev1->OpenSharedResource1(h, __uuidof(ID3D11Texture2D), reinterpret_cast<void **>(&shared_tex));
+				dev1->Release();
+			}
+		}
+		if (FAILED(hr) || !shared_tex)
+		{
+			if (present_err_logged_ < 5)
+			{
+				++present_err_logged_;
+				drv_log("Present: OpenSharedResource/1 failed hr=" + std::to_string(static_cast<long>(hr)));
+			}
 			return;
+		}
+
+		IDXGIKeyedMutex * km = nullptr;
+		bool km_locked = false;
+		if (SUCCEEDED(shared_tex->QueryInterface(__uuidof(IDXGIKeyedMutex), reinterpret_cast<void **>(&km))) && km)
+		{
+			km_locked = SUCCEEDED(km->AcquireSync(0, 10));
+		}
 
 		D3D11_TEXTURE2D_DESC desc{};
 		shared_tex->GetDesc(&desc);
@@ -251,6 +307,8 @@ public:
 				staging_w_ = desc.Width;
 				staging_h_ = desc.Height;
 				staging_fmt_ = desc.Format;
+				drv_log("Present: staging created " + std::to_string(desc.Width) + "x" + std::to_string(desc.Height) +
+				        " fmt=" + std::to_string(static_cast<int>(desc.Format)));
 			}
 		}
 
@@ -266,19 +324,34 @@ public:
 				const uint64_t fid = frame_counter_++;
 				const auto * base = static_cast<const uint8_t *>(mapped.pData);
 
-				if (enc_left_->encode_rgba(base, mapped.RowPitch, is_bgra, hp.gaze_left[0], hp.gaze_left[1], wire_left_))
+				bool okL = enc_left_->encode_rgba(base, mapped.RowPitch, is_bgra, hp.gaze_left[0], hp.gaze_left[1], wire_left_);
+				if (okL)
 					net_->send_frame(0, fid, wire_left_);
-				if (enc_right_->encode_rgba(
-				            base + size_t(cfg_.eye_width) * 4,
-				            mapped.RowPitch,
-				            is_bgra,
-				            hp.gaze_right[0],
-				            hp.gaze_right[1],
-				            wire_right_))
+				bool okR = enc_right_->encode_rgba(
+				        base + size_t(cfg_.eye_width) * 4,
+				        mapped.RowPitch,
+				        is_bgra,
+				        hp.gaze_right[0],
+				        hp.gaze_right[1],
+				        wire_right_);
+				if (okR)
 					net_->send_frame(1, fid, wire_right_);
+
+				if (fid == 0 || (fid % 300) == 0)
+				{
+					drv_log("Present: sent fid=" + std::to_string(fid) + " okL=" + std::to_string(okL) +
+					        " bytesL=" + std::to_string(wire_left_.size()) +
+					        " okR=" + std::to_string(okR) + " bytesR=" + std::to_string(wire_right_.size()));
+				}
 
 				d3d_ctx_->Unmap(staging_tex_, 0);
 			}
+		}
+		if (km)
+		{
+			if (km_locked)
+				km->ReleaseSync(0);
+			km->Release();
 		}
 		shared_tex->Release();
 	}
@@ -307,6 +380,7 @@ private:
 	wivrn_win::StreamerConfig cfg_;
 	wivrn_win::NetTransport * net_ = nullptr;
 	vr::TrackedDeviceIndex_t object_id_ = vr::k_unTrackedDeviceIndexInvalid;
+	vr::VRInputComponentHandle_t proximity_handle_ = vr::k_ulInvalidInputComponentHandle;
 
 	ID3D11Device * d3d_device_ = nullptr;
 	ID3D11DeviceContext * d3d_ctx_ = nullptr;
@@ -321,6 +395,7 @@ private:
 	std::vector<uint8_t> wire_right_;
 
 	uint64_t frame_counter_ = 0;
+	int present_err_logged_ = 0;
 	std::chrono::steady_clock::time_point next_vsync_{};
 };
 

@@ -11,6 +11,7 @@
 namespace wivrn_win
 {
 
+#pragma pack(push, 1)
 struct HeadsetPose
 {
 	float pos[3] = {0.0f, 1.6f, 0.0f};
@@ -19,6 +20,8 @@ struct HeadsetPose
 	float gaze_right[2] = {0.5f, 0.5f};       // normalized [0..1]
 	uint64_t timestamp_ns = 0;
 };
+#pragma pack(pop)
+static_assert(sizeof(HeadsetPose) == 52, "HeadsetPose must match 52-byte wire layout");
 
 #pragma pack(push, 1)
 struct ShardHeader

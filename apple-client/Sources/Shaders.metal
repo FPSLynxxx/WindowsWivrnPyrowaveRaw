@@ -54,10 +54,10 @@ fragment float4 compositeEyeFragment(
     texture2d<float> foveaUV  [[texture(4)]]
 ) {
     if (u.hasFrame == 0) {
-        // Clean dark standby grid while waiting for first stream frame from PC
+        // Clearly visible cyan standby grid while waiting for first stream frame from PC
         float2 grid = abs(fract(in.uv * 16.0 - 0.5) - 0.5) / fwidth(in.uv * 16.0);
         float line = 1.0 - min(min(grid.x, grid.y), 1.0);
-        float3 bg = mix(float3(0.03, 0.04, 0.07), float3(0.10, 0.24, 0.38), line * 0.45);
+        float3 bg = mix(float3(0.06, 0.12, 0.22), float3(0.25, 0.72, 0.98), line * 0.75);
         return float4(bg, 1.0);
     }
 

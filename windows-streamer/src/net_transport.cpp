@@ -110,6 +110,8 @@ void NetTransport::accept_loop()
 
 		int nodelay = 1;
 		setsockopt(cs, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char *>(&nodelay), sizeof(nodelay));
+		int sndbuf = 4 * 1024 * 1024;
+		setsockopt(cs, SOL_SOCKET, SO_SNDBUF, reinterpret_cast<const char *>(&sndbuf), sizeof(sndbuf));
 
 		{
 			std::lock_guard<std::mutex> lock(send_mtx_);
@@ -181,9 +183,16 @@ bool NetTransport::send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<
 
 		if (tcp_only_ || us == INVALID_SOCKET)
 		{
-			if (ts == INVALID_SOCKET ||
-			    send(ts, reinterpret_cast<const char *>(shard_buf_.data()), pkt_len, 0) != pkt_len)
+			if (ts == INVALID_SOCKET)
 				return false;
+			int sent_total = 0;
+			while (sent_total < pkt_len)
+			{
+				int n = send(ts, reinterpret_cast<const char *>(shard_buf_.data()) + sent_total, pkt_len - sent_total, 0);
+				if (n <= 0)
+					return false;
+				sent_total += n;
+			}
 		}
 		else
 		{
