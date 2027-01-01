@@ -36,6 +36,7 @@ if [[ "\${1:-}" == "--update" ]]; then
   exec bash -c 'curl -fsSL "${INSTALLER_URL}" | bash'
 fi
 export LD_LIBRARY_PATH="${INSTALL_DIR}/lib:\${LD_LIBRARY_PATH:-}"
+export XDG_DATA_DIRS="${INSTALL_DIR}/share:\${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
 export WIVRN_AUTOCONNECT="\${WIVRN_AUTOCONNECT:-1}"
 exec "${INSTALL_DIR}/bin/wivrn" "\$@"
 EOF
@@ -54,7 +55,10 @@ Categories=Game;Utility;
 EOF
 
 echo "[4/4] Adding 'WiVRn PyroWave VR' to Steam Gaming Mode (shortcuts.vdf)..."
-if command -v python3 >/dev/null 2>&1; then
+if pgrep -x steam >/dev/null 2>&1; then
+  echo "  Note: Steam is currently running (it keeps shortcuts.vdf in memory and may overwrite edits on exit)."
+  echo "  To add to Gaming Mode cleanly: exit Steam (or right-click 'WiVRn PyroWave VR' in Desktop Mode -> Add to Steam)."
+elif command -v python3 >/dev/null 2>&1; then
   python3 - "${BIN_DIR}/wivrn-pyrowave" "${INSTALL_DIR}" <<'PYEOF' || true
 import glob, os, struct, sys, zlib
 

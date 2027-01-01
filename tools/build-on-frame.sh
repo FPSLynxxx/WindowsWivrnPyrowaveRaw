@@ -126,6 +126,10 @@ else
 fi
 
 BUILD_DIR="${SRC_DIR}/build-client"
+if [[ ! -f "${SRC_DIR}/external/pyrowave-vr/Granite/CMakeLists.txt" ]]; then
+  echo "[1.5/3] Checking out Granite (required for PyroWave VR)..."
+  (cd "${SRC_DIR}/external/pyrowave-vr" && bash checkout_granite.sh)
+fi
 echo "[2/3] Configuring & building WiVRn PyroWave Client in ${BUILD_DIR}..."
 cmake -S "${SRC_DIR}" -B "${BUILD_DIR}" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
