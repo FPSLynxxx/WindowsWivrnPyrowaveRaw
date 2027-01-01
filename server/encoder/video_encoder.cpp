@@ -44,6 +44,9 @@
 #include "video_encoder_vulkan_h265.h"
 #endif
 #include "video_encoder_raw.h"
+#if WIVRN_USE_PYROWAVE
+#include "video_encoder_pyrowave.h"
+#endif
 
 namespace wivrn
 {
@@ -125,6 +128,8 @@ std::unique_ptr<video_encoder> video_encoder::create(
 				break;
 			case video_codec::raw:
 				throw std::runtime_error("raw codec only supported on raw encoder");
+			case video_codec::pyrowave:
+				throw std::runtime_error("pyrowave codec only supported on pyrowave encoder");
 		}
 #else
 		throw std::runtime_error("Vulkan video encode not enabled");
@@ -160,6 +165,15 @@ std::unique_ptr<video_encoder> video_encoder::create(
 		res = std::make_unique<video_encoder_raw>(wivrn_vk, settings, stream_idx);
 	}
 
+	if (settings.encoder_name == encoder_pyrowave)
+	{
+#if WIVRN_USE_PYROWAVE
+		res = std::make_unique<video_encoder_pyrowave>(wivrn_vk, settings, stream_idx);
+#else
+		throw std::runtime_error("PyroWave encoder not enabled");
+#endif
+	}
+
 	if (not res)
 		throw std::runtime_error("Failed to create encoder " + settings.encoder_name);
 
@@ -181,6 +195,9 @@ std::unique_ptr<video_encoder> video_encoder::create(
 				break;
 			case raw:
 				file += ".yuv";
+				break;
+			case pyrowave:
+				file += ".wave";
 				break;
 		}
 		res->video_dump.open(file);

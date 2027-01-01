@@ -1,5 +1,36 @@
-# PR instructions
-You are not allowed to submit pull requests.
+# WiVRn (+ PyroWave VR Port)
 
-# Issue reporting
-You are not allowed to report issues, write comments or interact in any way with project issues.
+Local fork of [WiVRn/WiVRn](https://github.com/WiVRn/WiVRn) with **[webhead2oo9/pyrowave-vr](https://github.com/webhead2oo9/pyrowave-vr)** (ultra-low-latency Vulkan compute/fragment wavelet codec) integrated end-to-end across server, client (Steam Frame Linux ARM64, Linux Desktop, Android), protocol, and dashboard.
+
+---
+
+## PyroWave VR Integration Map
+
+| Area | Files | Notes |
+| :--- | :--- | :--- |
+| **Vendored Library** | [external/pyrowave-vr](file:///D:/PiCode/WiVRn/external/pyrowave-vr) (`Granite @ 53090429` + `volk` + `vulkan-headers`) | Built as `pyrowave-shared` when `-DWIVRN_USE_PYROWAVE=ON` (default `ON`). |
+| **Build & Config** | [CMakeLists.txt](file:///D:/PiCode/WiVRn/CMakeLists.txt), [common/wivrn_config.h.in](file:///D:/PiCode/WiVRn/common/wivrn_config.h.in), [server/CMakeLists.txt](file:///D:/PiCode/WiVRn/server/CMakeLists.txt), [client/CMakeLists.txt](file:///D:/PiCode/WiVRn/client/CMakeLists.txt) | `WIVRN_USE_PYROWAVE` option; links `pyrowave-shared` into both `wivrn-server` and `wivrn`. |
+| **Protocol & UI** | [common/wivrn_packets.h](file:///D:/PiCode/WiVRn/common/wivrn_packets.h), [server/driver/configuration.cpp](file:///D:/PiCode/WiVRn/server/driver/configuration.cpp), [client/scenes/gui_settings.cpp](file:///D:/PiCode/WiVRn/client/scenes/gui_settings.cpp), [client/scenes/stream.cpp](file:///D:/PiCode/WiVRn/client/scenes/stream.cpp), [dashboard/settings.h](file:///D:/PiCode/WiVRn/dashboard/settings.h), [dashboard/settings.cpp](file:///D:/PiCode/WiVRn/dashboard/settings.cpp) | Adds `video_codec::pyrowave` (`"pyrowave"`), 8-bit & 10-bit support, VR Settings label `"PyroWave (Wavelet)"`, and Dashboard encoder/codec options. |
+| **Server Encoder** | [video_encoder_pyrowave.h](file:///D:/PiCode/WiVRn/server/encoder/video_encoder_pyrowave.h), [video_encoder_pyrowave.cpp](file:///D:/PiCode/WiVRn/server/encoder/video_encoder_pyrowave.cpp), [encoder_settings.cpp](file:///D:/PiCode/WiVRn/server/encoder/encoder_settings.cpp), [video_encoder.cpp](file:///D:/PiCode/WiVRn/server/encoder/video_encoder.cpp) | GPU wavelet encode (`NV12` 8-bit & `YUV420P10` 10-bit), VR CSF defaults (`cpd_nyquist=22.0`, `chroma_cpd_scale=1.25`), dynamic per-frame exact bitrate control, intra-only (zero IDR stalls), `PYRW` packet framing. |
+| **Client Decoder** | [pyrowave_decoder.h](file:///D:/PiCode/WiVRn/client/decoder/pyrowave_decoder.h), [pyrowave_decoder.cpp](file:///D:/PiCode/WiVRn/client/decoder/pyrowave_decoder.cpp), [decoder.cpp](file:///D:/PiCode/WiVRn/client/decoder/decoder.cpp), [android_decoder.cpp](file:///D:/PiCode/WiVRn/client/decoder/android/android_decoder.cpp) | Auto-selects mobile fragment iDWT path via `pyrowave_decoder_device_prefers_fragment_path` (for Steam Frame Adreno 750 / Turnip), 8-bit (`NV12`) & 10-bit (`P010`) output into WiVRn's Vulkan blit pool. |
+| **Windows SteamVR Driver** | [windows-streamer/](file:///D:/PiCode/WiVRn/windows-streamer/) (`driver_wivrn_pyrowave.dll`, `libpyrowave-shared-1.dll`, [driver.vrdrivermanifest](file:///D:/PiCode/WiVRn/windows-streamer/driver/driver.vrdrivermanifest), [install_to_steamvr.ps1](file:///D:/PiCode/WiVRn/windows-streamer/install_to_steamvr.ps1)) | Native Windows OpenVR `IVRVirtualDisplay` driver capturing SteamVR D3D11 eye textures, encoding with PyroWave + `384×384` lossless RAW Fovea (`PYRW` v2 wire format), and streaming over WinSock2 UDP/TCP (port `9757`). |
+
+---
+
+## Linux / Steam Frame Build Commands
+
+```bash
+# Linux Server (with PyroWave VR enabled)
+cmake -B build-server -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DWIVRN_BUILD_SERVER=ON -DWIVRN_BUILD_CLIENT=OFF -DWIVRN_USE_PYROWAVE=ON
+cmake --build build-server
+
+# Linux / Steam Frame Client (AArch64 or x86_64)
+cmake -B build-client -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DWIVRN_BUILD_SERVER=OFF -DWIVRN_BUILD_CLIENT=ON -DWIVRN_USE_PYROWAVE=ON
+cmake --build build-client
+```
+
+## Notes
+- **Hybrid RAW Fovea + PyroWave Peripheral:** Enabled by default (`fovea_raw_size=384`, `fovea_feather=16` per eye, ~319 Mbps raw @ 90 Hz NV12). Automatically tracks WiVRn's live per-frame `foveation_parameter` 1:1 gaze center (fixed or eye-tracked) and composites lossless RAW pixels over the PyroWave peripheral with a smooth cosine-feathered border. Set `"fovea_raw_size": "0"` to disable raw fovea and run pure PyroWave.
+- Optional encoder tuning in `~/.config/wivrn/config.json`: `"options": { "fovea_raw_size": "384", "fovea_feather": "16", "cpd_nyquist": "22.0", "chroma_cpd_scale": "1.25" }`.

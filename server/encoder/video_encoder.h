@@ -45,6 +45,7 @@ inline const char * encoder_vaapi = "vaapi";
 inline const char * encoder_x264 = "x264";
 inline const char * encoder_vulkan = "vulkan";
 inline const char * encoder_raw = "raw";
+inline const char * encoder_pyrowave = "pyrowave";
 
 class video_encoder
 {
@@ -149,6 +150,11 @@ protected:
 
 	// called when command buffer finished executing
 	virtual std::optional<data> encode(uint8_t slot, uint64_t frame_index) = 0;
+
+	const to_headset::video_stream_data_shard::view_info_t & current_view_info() const
+	{
+		return shard.view_info;
+	}
 
 	void SendData(std::span<uint8_t> data, bool end_of_frame, bool control = false);
 };

@@ -38,6 +38,7 @@ const std::vector<std::pair<Settings::encoder_name, std::string>> encoder_ids{
         {Settings::encoder_name::Vaapi, "vaapi"},
         {Settings::encoder_name::X264, "x264"},
         {Settings::encoder_name::Vulkan, "vulkan"},
+        {Settings::encoder_name::PyroWave, "pyrowave"},
 };
 
 const std::vector<std::tuple<Settings::video_codec, std::string>> codec_ids{
@@ -47,6 +48,7 @@ const std::vector<std::tuple<Settings::video_codec, std::string>> codec_ids{
         {Settings::video_codec::H265, "hevc"},
         {Settings::video_codec::Av1, "av1"},
         {Settings::video_codec::Av1, "AV1"},
+        {Settings::video_codec::PyroWave, "pyrowave"},
 };
 
 bool can10bit(Settings::video_codec c)
@@ -58,6 +60,7 @@ bool can10bit(Settings::video_codec c)
 			return false;
 		case Settings::H265:
 		case Settings::Av1:
+		case Settings::PyroWave:
 			return true;
 	}
 	return false;
@@ -567,6 +570,10 @@ QList<Settings::video_codec> Settings::allowedCodecs() const
 		case encoder_name::X264:
 			return {
 			        video_codec::H264,
+			};
+		case encoder_name::PyroWave:
+			return {
+			        video_codec::PyroWave,
 			};
 	}
 	return {video_codec::CodecAuto};

@@ -1,0 +1,9 @@
+{
+	"alwaysActivate": false,
+	"name": "wivrn_pyrowave",
+	"directory": "",
+	"resourceOnly": false,
+	"hmd_presence": [
+		"*.*"
+	]
+}

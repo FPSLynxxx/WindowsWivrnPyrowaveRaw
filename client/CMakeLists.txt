@@ -194,6 +194,10 @@ target_link_libraries(wivrn
     wivrn-external
 )
 
+if (WIVRN_USE_PYROWAVE)
+    target_link_libraries(wivrn pyrowave-shared)
+endif()
+
 target_compile_definitions(wivrn PRIVATE -DXR_USE_GRAPHICS_API_VULKAN)
 target_compile_definitions(wivrn PRIVATE -DVMA_STATS_STRING_ENABLED=0)
 target_compile_definitions(wivrn PRIVATE -DGLM_ENABLE_EXPERIMENTAL)

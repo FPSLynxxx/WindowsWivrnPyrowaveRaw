@@ -48,6 +48,7 @@ public:
 		Vaapi,
 		X264,
 		Vulkan,
+		PyroWave,
 	};
 	Q_ENUM(encoder_name)
 
@@ -57,6 +58,7 @@ public:
 		H264,
 		H265,
 		Av1,
+		PyroWave,
 	};
 	Q_ENUM(video_codec)
 

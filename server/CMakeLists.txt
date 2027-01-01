@@ -247,6 +247,11 @@ if (WIVRN_BUILD_SERVER)
 		${CMAKE_CURRENT_BINARY_DIR}/systemd_manager.c ${CMAKE_CURRENT_BINARY_DIR}/systemd_manager.h
 		${CMAKE_CURRENT_BINARY_DIR}/systemd_unit.c ${CMAKE_CURRENT_BINARY_DIR}/systemd_unit.h)
 
+	if (WIVRN_USE_PYROWAVE)
+		target_sources(wivrn-server PRIVATE encoder/video_encoder_pyrowave.cpp)
+		target_link_libraries(wivrn-server PRIVATE pyrowave-shared)
+	endif()
+
 	target_link_libraries(
 		wivrn-server
 		PRIVATE

@@ -26,6 +26,9 @@
 #include "decoder/ffmpeg/ffmpeg_decoder.h"
 #endif
 #include "decoder/raw_decoder.h"
+#if WIVRN_USE_PYROWAVE
+#include "decoder/pyrowave_decoder.h"
+#endif
 
 wivrn::decoder::~decoder() = default;
 
@@ -67,6 +70,19 @@ std::shared_ptr<wivrn::decoder> wivrn::decoder::make(
 			        stream_index,
 			        scene,
 			        acc);
+		case pyrowave:
+#if WIVRN_USE_PYROWAVE
+			return std::make_shared<wivrn::pyrowave_decoder>(
+			        device,
+			        phys_dev,
+			        vk_queue_family_index,
+			        description,
+			        stream_index,
+			        scene,
+			        acc);
+#else
+			throw std::runtime_error("PyroWave decoder not enabled");
+#endif
 	}
 	__builtin_unreachable();
 }
@@ -82,6 +98,9 @@ static std::vector<wivrn::video_codec_capability> supported_codecs_()
 	wivrn::ffmpeg::decoder::supported_codecs(codecs);
 #endif
 	codecs.push_back(wivrn::video_codec::raw);
+#if WIVRN_USE_PYROWAVE
+	codecs.push_back(wivrn::video_codec::pyrowave);
+#endif
 
 	std::vector<wivrn::video_codec_capability> res;
 	res.reserve(codecs.size());
@@ -98,6 +117,8 @@ const std::vector<wivrn::video_codec_capability> & wivrn::decoder::supported_cod
 
 bool wivrn::decoder::supports_10bit(wivrn::video_codec codec)
 {
+	if (codec == wivrn::video_codec::pyrowave)
+		return WIVRN_USE_PYROWAVE != 0;
 #ifdef __ANDROID__
 	return codec == wivrn::video_codec::h265 or codec == wivrn::video_codec::av1;
 #elif WIVRN_USE_V4L2
@@ -113,6 +134,7 @@ bool wivrn::decoder::supports_10bit(wivrn::video_codec codec)
 		}
 		case wivrn::video_codec::h264:
 		case wivrn::video_codec::raw:
+		case wivrn::video_codec::pyrowave:
 			return false;
 	}
 	__builtin_unreachable();

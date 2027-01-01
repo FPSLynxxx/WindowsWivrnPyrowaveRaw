@@ -211,6 +211,7 @@ class prober
 				return res;
 			}
 			case raw:
+			case pyrowave:
 				return false;
 		}
 		U_LOG_E("Invalid codec %d", int(codec));
@@ -226,6 +227,11 @@ public:
 	{
 		if (config.codec == video_codec::raw or config.name == encoder_raw)
 			return {encoder_raw, video_codec::raw};
+
+#if WIVRN_USE_PYROWAVE
+		if (config.codec == video_codec::pyrowave or config.name == encoder_pyrowave)
+			return {encoder_pyrowave, video_codec::pyrowave};
+#endif
 
 		std::vector<video_codec> codecs;
 		if (config.codec)
@@ -273,6 +279,10 @@ public:
 					return {encoder_vaapi, codec};
 			}
 		}
+#endif
+#if WIVRN_USE_PYROWAVE
+		if (config.name.empty() and std::ranges::find(codecs, video_codec::pyrowave) != codecs.end())
+			return {encoder_pyrowave, video_codec::pyrowave};
 #endif
 		if (config.name != encoder_x264)
 			U_LOG_W("No suitable hardware accelerated codec found");

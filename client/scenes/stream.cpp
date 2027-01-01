@@ -357,6 +357,7 @@ std::shared_ptr<scenes::stream> scenes::stream::create(std::unique_ptr<wivrn_ses
 					break;
 				case h265:
 				case av1:
+				case pyrowave:
 					info.bit_depth = supports_10bit ? config.bit_depth : 8;
 			}
 		}

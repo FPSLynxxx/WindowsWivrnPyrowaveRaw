@@ -1,0 +1,80 @@
+#pragma once
+
+#include <vulkan/vulkan.h>
+#include <pyrowave.h>
+
+#include <cstdint>
+#include <vector>
+
+namespace wivrn_win
+{
+
+constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u; // "PYRW"
+constexpr size_t PYROWAVE_PACKET_BOUNDARY = 1200;
+
+struct HybridEncodeParams
+{
+	uint32_t width = 2160;
+	uint32_t height = 2160;
+	uint32_t target_bitrate_bps = 75'000'000; // Per-eye PyroWave peripheral budget
+	float fps = 90.0f;
+	uint16_t fovea_raw_size = 384;
+	uint16_t fovea_feather = 16;
+	float cpd_nyquist = 22.0f;
+	float chroma_cpd_scale = 1.25f;
+};
+
+/// Encodes one eye frame into WiVRn's exact PYRW v2 wire format:
+/// [u32 magic][u32 pkt_count][u16 pkt_len, pkt_bytes...][u16 fx,fy,fw,fh,feather,flags][raw NV12 fovea]
+class PyroWaveHybridEncoder
+{
+public:
+	explicit PyroWaveHybridEncoder(const HybridEncodeParams & params);
+	~PyroWaveHybridEncoder();
+
+	PyroWaveHybridEncoder(const PyroWaveHybridEncoder &) = delete;
+	PyroWaveHybridEncoder & operator=(const PyroWaveHybridEncoder &) = delete;
+
+	/// Converts RGBA8/BGRA8 eye pixels to full-range BT.709 NV12 and encodes with PyroWave + RAW Fovea.
+	/// `gaze_u`, `gaze_v` in [0..1] specify live eye-tracked fovea center (0.5, 0.5 = center).
+	bool encode_rgba(
+	        const uint8_t * rgba,
+	        uint32_t row_pitch_bytes,
+	        bool is_bgra,
+	        float gaze_u,
+	        float gaze_v,
+	        std::vector<uint8_t> & out_wire_frame);
+
+	/// Encodes directly from an already-converted NV12 buffer (Y plane + interleaved CbCr plane).
+	bool encode_nv12(
+	        const uint8_t * nv12,
+	        float gaze_u,
+	        float gaze_v,
+	        std::vector<uint8_t> & out_wire_frame);
+
+	uint32_t width() const { return params_.width; }
+	uint32_t height() const { return params_.height; }
+
+private:
+	HybridEncodeParams params_;
+	pyrowave_device pw_device_ = nullptr;
+	pyrowave_encoder pw_encoder_ = nullptr;
+
+	std::vector<uint8_t> nv12_scratch_;
+	std::vector<pyrowave_packet> packets_;
+	std::vector<uint8_t> raw_bitstream_;
+};
+
+/// Reference decoder matching `client/decoder/pyrowave_decoder.cpp` for local GPU round-trip verification.
+bool decode_hybrid_pyrw_frame_nv12(
+        const uint8_t * wire,
+        size_t wire_size,
+        uint32_t width,
+        uint32_t height,
+        std::vector<uint8_t> & out_nv12,
+        uint16_t * out_fx = nullptr,
+        uint16_t * out_fy = nullptr,
+        uint16_t * out_fw = nullptr,
+        uint16_t * out_fh = nullptr);
+
+} // namespace wivrn_win
