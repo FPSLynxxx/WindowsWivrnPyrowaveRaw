@@ -179,6 +179,21 @@ final class VRStreamRenderer {
             pose.gazeRightU = 0.5
             pose.gazeRightV = 0.5
             pose.timestampNs = UInt64(max(0.0, presentationSecs * 1e9))
+
+            // Report exact Vision Pro asymmetric per-eye tangents + IPD so SteamVR renders 1:1 natively
+            if drawable.views.count >= 2 {
+                let lt = drawable.views[0].tangents
+                let rt = drawable.views[1].tangents
+                pose.leftTanL = lt.x
+                pose.leftTanR = lt.y
+                pose.leftTanT = lt.z
+                pose.leftTanB = lt.w
+                pose.rightTanL = rt.x
+                pose.rightTanR = rt.y
+                pose.rightTanT = rt.z
+                pose.rightTanB = rt.w
+                pose.ipdMeters = abs(drawable.views[1].transform.columns.3.x - drawable.views[0].transform.columns.3.x)
+            }
             client.sendPose(pose)
         }
 
@@ -253,7 +268,8 @@ final class VRStreamRenderer {
                let pCb = dec.periphCb,
                let pCr = dec.periphCr,
                let fY = dec.foveaY,
-               let fUV = dec.foveaUV {
+               let fUV = dec.foveaUV,
+               let fRGBA = dec.foveaRGBA {
                 var uniforms = dec.lastFoveaRect
                 uniforms.tanLeft = vt.x
                 uniforms.tanRight = vt.y
@@ -266,12 +282,13 @@ final class VRStreamRenderer {
                 enc.setFragmentTexture(pCr, index: 2)
                 enc.setFragmentTexture(fY, index: 3)
                 enc.setFragmentTexture(fUV, index: 4)
+                enc.setFragmentTexture(fRGBA, index: 5)
             } else {
                 var empty = PyroWaveFoveaRect(
                     fx: 0, fy: 0, fw: 0, fh: 0, feather: 0,
                     eyeWidth: eyeWidth, eyeHeight: eyeHeight, hasFrame: 0,
                     tanLeft: vt.x, tanRight: vt.y, tanTop: vt.z, tanBottom: vt.w,
-                    srcTan: 1.428148, pad0: 0, pad1: 0, pad2: 0
+                    srcTan: 1.428148, frameFlags: 0, pad1: 0, pad2: 0
                 )
                 enc.setFragmentBytes(&empty, length: MemoryLayout<PyroWaveFoveaRect>.size, index: 0)
             }

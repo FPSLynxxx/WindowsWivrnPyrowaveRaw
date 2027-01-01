@@ -2,7 +2,7 @@ import Foundation
 import Darwin
 import os
 
-/// Matches `wivrn_win::HeadsetPose` in `windows-streamer/src/net_transport.h` (52 bytes).
+/// Matches `wivrn_win::HeadsetPose` in `windows-streamer/src/net_transport.h` (88 bytes).
 struct WireHeadsetPose {
     var posX: Float = 0
     var posY: Float = 1.6
@@ -16,6 +16,15 @@ struct WireHeadsetPose {
     var gazeRightU: Float = 0.5
     var gazeRightV: Float = 0.5
     var timestampNs: UInt64 = 0
+    var leftTanL: Float = 0
+    var leftTanR: Float = 0
+    var leftTanT: Float = 0
+    var leftTanB: Float = 0
+    var rightTanL: Float = 0
+    var rightTanR: Float = 0
+    var rightTanT: Float = 0
+    var rightTanB: Float = 0
+    var ipdMeters: Float = 0
 }
 
 private let kShardMagic: UInt32 = 0x5756524E // "WVRN"
@@ -26,14 +35,35 @@ private final class EyeReassembler {
     var expectedShards: Int = 0
     var receivedCount: Int = 0
     var shards: [Data?] = []
+    var shardNominalLen: Int = 1360
 
-    func push(frameIdx: UInt64, shardIdx: Int, shardCount: Int, payload: Data) -> Data? {
+    private func assembleCurrent() -> Data {
+        var totalBytes = 0
+        for s in shards { totalBytes += s?.count ?? shardNominalLen }
+        var full = Data(capacity: totalBytes)
+        let zeroPad = Data(repeating: 0, count: shardNominalLen)
+        for s in shards {
+            if let d = s {
+                full.append(d)
+            } else {
+                full.append(zeroPad)
+            }
+        }
+        return full
+    }
+
+    func push(frameIdx: UInt64, shardIdx: Int, shardCount: Int, isEnd: Bool, payload: Data) -> Data? {
         guard shardCount > 0, shardCount <= 4096, shardIdx >= 0, shardIdx < shardCount else {
             return nil
         }
+        var flushed: Data? = nil
         if frameIdx != currentFrameIdx {
             if frameIdx < currentFrameIdx && (currentFrameIdx - frameIdx) < 1000 {
                 return nil // stale out-of-order shard
+            }
+            // If previous UDP frame had >=85% of shards, emit it partially so PyroWave degrades gracefully instead of dropping
+            if expectedShards > 0 && receivedCount * 100 >= expectedShards * 85 {
+                flushed = assembleCurrent()
             }
             currentFrameIdx = frameIdx
             expectedShards = shardCount
@@ -45,22 +75,20 @@ private final class EyeReassembler {
             receivedCount = 0
             shards = Array(repeating: nil, count: shardCount)
         }
+        if shardIdx + 1 < shardCount && payload.count > 0 {
+            shardNominalLen = payload.count
+        }
         if shards[shardIdx] == nil {
             shards[shardIdx] = payload
             receivedCount += 1
         }
-        if receivedCount == expectedShards {
-            var totalBytes = 0
-            for s in shards { totalBytes += s?.count ?? 0 }
-            var full = Data(capacity: totalBytes)
-            for s in shards {
-                if let d = s { full.append(d) }
-            }
+        if receivedCount == expectedShards || (isEnd && receivedCount * 100 >= expectedShards * 90) {
+            let full = assembleCurrent()
             receivedCount = 0
             shards = Array(repeating: nil, count: expectedShards)
             return full
         }
-        return nil
+        return flushed
     }
 }
 
@@ -150,12 +178,12 @@ final class StreamClient: ObservableObject {
         }
     }
 
-    /// Sends a 52-byte `HeadsetPose` packet over TCP to `windows-streamer`.
+    /// Sends an 88-byte `HeadsetPose` packet (with native asymmetric FOV tangents & IPD) over TCP to `windows-streamer`.
     func sendPose(_ pose: WireHeadsetPose) {
         let fd = lock.withLock { $0.tcpFd }
         guard fd >= 0 else { return }
 
-        var buf = Data(capacity: 52)
+        var buf = Data(capacity: 88)
         func appendLE<T>(_ v: T) {
             var copy = v
             withUnsafeBytes(of: &copy) { buf.append(contentsOf: $0) }
@@ -172,6 +200,15 @@ final class StreamClient: ObservableObject {
         appendLE(pose.gazeRightU)
         appendLE(pose.gazeRightV)
         appendLE(pose.timestampNs)
+        appendLE(pose.leftTanL)
+        appendLE(pose.leftTanR)
+        appendLE(pose.leftTanT)
+        appendLE(pose.leftTanB)
+        appendLE(pose.rightTanL)
+        appendLE(pose.rightTanR)
+        appendLE(pose.rightTanT)
+        appendLE(pose.rightTanB)
+        appendLE(pose.ipdMeters)
 
         buf.withUnsafeBytes { raw in
             guard let ptr = raw.baseAddress else { return }
@@ -278,6 +315,7 @@ final class StreamClient: ObservableObject {
 
             let streamIdx = Int(base[4])
             guard streamIdx == 0 || streamIdx == 1 else { return }
+            let isEnd = (base[5] & 1) != 0
 
             let shardIdx = Int(UInt16(base[6]) | (UInt16(base[7]) << 8))
             let shardCount = Int(UInt16(base[8]) | (UInt16(base[9]) << 8))
@@ -297,6 +335,7 @@ final class StreamClient: ObservableObject {
                 frameIdx: frameIdx,
                 shardIdx: shardIdx,
                 shardCount: shardCount,
+                isEnd: isEnd,
                 payload: payload
             ) {
                 let totalNow = lock.withLock { state -> UInt64 in

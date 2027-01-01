@@ -4,6 +4,7 @@
 #include <ws2tcpip.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 
 namespace wivrn_win
@@ -203,6 +204,14 @@ bool NetTransport::send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<
 			           reinterpret_cast<const sockaddr *>(&dst),
 			           sizeof(dst)) == SOCKET_ERROR)
 				return false;
+
+			// Micro-pace every 8 UDP packets (~15 us) to prevent Wi-Fi TX/RX burst drops
+			if (((idx + 1) & 7u) == 0u && idx + 1 < shard_count)
+			{
+				const auto until = std::chrono::steady_clock::now() + std::chrono::microseconds(15);
+				while (std::chrono::steady_clock::now() < until)
+					YieldProcessor();
+			}
 		}
 	}
 	return true;

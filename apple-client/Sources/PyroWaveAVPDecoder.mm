@@ -2,8 +2,10 @@
 #include "pyrowave_metal.h"
 
 #include <cstring>
+#include <vector>
 
 static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
+static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
 
 @implementation PyroWaveAVPDecoder {
     id<MTLDevice> _mtlDevice;
@@ -11,6 +13,7 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
     pyrowave_decoder _pwDecoder;
     uint32_t _foveaTexW;
     uint32_t _foveaTexH;
+    std::vector<uint8_t> _foveaRgbaScratch;
 }
 
 - (nullable instancetype)initWithDevice:(id<MTLDevice>)device
@@ -99,7 +102,7 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
 
 - (void)ensureFoveaTexturesWidth:(uint32_t)fw height:(uint32_t)fh {
     if (fw < 2 || fh < 2) return;
-    if (_foveaTexW == fw && _foveaTexH == fh && _foveaY && _foveaUV) return;
+    if (_foveaTexW == fw && _foveaTexH == fh && _foveaY && _foveaUV && _foveaRGBA) return;
 
     MTLTextureDescriptor *fyDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
                                                                                       width:fw
@@ -116,6 +119,14 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
     fuvDesc.usage = MTLTextureUsageShaderRead;
     fuvDesc.storageMode = MTLStorageModeShared;
     _foveaUV = [_mtlDevice newTextureWithDescriptor:fuvDesc];
+
+    MTLTextureDescriptor *frgbaDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
+                                                                                         width:fw
+                                                                                        height:fh
+                                                                                     mipmapped:NO];
+    frgbaDesc.usage = MTLTextureUsageShaderRead;
+    frgbaDesc.storageMode = MTLStorageModeShared;
+    _foveaRGBA = [_mtlDevice newTextureWithDescriptor:frgbaDesc];
 
     _foveaTexW = fw;
     _foveaTexH = fh;
@@ -138,18 +149,26 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
     uint32_t pushOk = 0;
     uint32_t pushErr = 0;
     size_t off = sizeof(uint32_t) * 2;
+    bool pktWalkComplete = true;
     for (uint32_t i = 0; i < pktCount; ++i) {
-        if (off + sizeof(uint16_t) > wireSize) return NO;
+        if (off + sizeof(uint16_t) > wireSize) {
+            pktWalkComplete = false;
+            break;
+        }
         uint16_t psz = 0;
         std::memcpy(&psz, wire + off, sizeof(psz));
         off += sizeof(psz);
-        if (off + psz > wireSize) return NO;
+        if (psz == 0 || off + psz > wireSize) {
+            pktWalkComplete = false;
+            break;
+        }
         if (pyrowave_decoder_push_packet(_pwDecoder, wire + off, psz) == PYROWAVE_SUCCESS)
             pushOk++;
         else
             pushErr++;
         off += psz;
     }
+    if (pushOk == 0) return NO;
     _lastPushOk = pushOk;
     _lastPushErr = pushErr;
     _lastIsReady = pyrowave_decoder_decode_is_ready(_pwDecoder, true) ? YES : NO;
@@ -178,44 +197,88 @@ static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
     rect.hasFrame = 1;
     rect.srcTan = 1.428148f;
 
-    if (off + sizeof(uint16_t) * 6 <= wireSize) {
+    if (pktWalkComplete && off + sizeof(uint16_t) * 6 <= wireSize) {
         uint16_t fhdr[6] = {};
         std::memcpy(fhdr, wire + off, sizeof(fhdr));
         off += sizeof(fhdr);
 
-        uint32_t fx = fhdr[0], fy = fhdr[1], fw = fhdr[2], fh = fhdr[3], feather = fhdr[4];
-        size_t foveaYBytes = size_t(fw) * fh;
-        size_t foveaUVBytes = foveaYBytes / 2;
+        uint32_t fx = fhdr[0], fy = fhdr[1], fw = fhdr[2], fh = fhdr[3], feather = fhdr[4], fflags = fhdr[5];
+        rect.frameFlags = fflags;
+        const bool isRgb444 = (fflags & kPyroWaveFlagFoveaRGB8) != 0u;
 
-        if (fw >= 2 && fh >= 2 &&
-            fx + fw <= _width && fy + fh <= _height &&
-            off + foveaYBytes + foveaUVBytes <= wireSize) {
-            [self ensureFoveaTexturesWidth:fw height:fh];
+        if (isRgb444) {
+            size_t pixelCount = size_t(fw) * fh;
+            size_t foveaRgbBytes = pixelCount * 3;
+            if (fw >= 2 && fh >= 2 &&
+                fx + fw <= _width && fy + fh <= _height &&
+                off + foveaRgbBytes <= wireSize) {
+                [self ensureFoveaTexturesWidth:fw height:fh];
 
-            [_foveaY replaceRegion:MTLRegionMake2D(0, 0, fw, fh)
-                       mipmapLevel:0
-                         withBytes:wire + off
-                       bytesPerRow:fw];
+                _foveaRgbaScratch.resize(pixelCount * 4);
+                const uint8_t *src = wire + off;
+                uint8_t *dst = _foveaRgbaScratch.data();
+                uint64_t ySum = 0;
+                uint32_t yCnt = 0;
+                for (size_t i = 0; i < pixelCount; ++i) {
+                    uint8_t r = src[i * 3 + 0];
+                    uint8_t g = src[i * 3 + 1];
+                    uint8_t b = src[i * 3 + 2];
+                    dst[i * 4 + 0] = r;
+                    dst[i * 4 + 1] = g;
+                    dst[i * 4 + 2] = b;
+                    dst[i * 4 + 3] = 255;
+                    if ((i & 63) == 0) {
+                        ySum += (uint32_t(r) * 54u + uint32_t(g) * 183u + uint32_t(b) * 18u) >> 8;
+                        yCnt++;
+                    }
+                }
 
-            [_foveaUV replaceRegion:MTLRegionMake2D(0, 0, fw / 2, fh / 2)
-                        mipmapLevel:0
-                          withBytes:wire + off + foveaYBytes
-                        bytesPerRow:fw];
+                [_foveaRGBA replaceRegion:MTLRegionMake2D(0, 0, fw, fh)
+                              mipmapLevel:0
+                                withBytes:_foveaRgbaScratch.data()
+                              bytesPerRow:fw * 4];
 
-            uint64_t ySum = 0;
-            uint32_t yCnt = 0;
-            const uint8_t *fyPtr = wire + off;
-            for (size_t i = 0; i < foveaYBytes; i += 64) {
-                ySum += fyPtr[i];
-                yCnt++;
+                _lastFoveaAvgY = yCnt > 0 ? (uint32_t)(ySum / yCnt) : 0;
+                rect.fx = fx;
+                rect.fy = fy;
+                rect.fw = fw;
+                rect.fh = fh;
+                rect.feather = feather;
             }
-            _lastFoveaAvgY = yCnt > 0 ? (uint32_t)(ySum / yCnt) : 0;
+        } else {
+            size_t foveaYBytes = size_t(fw) * fh;
+            size_t foveaUVBytes = foveaYBytes / 2;
 
-            rect.fx = fx;
-            rect.fy = fy;
-            rect.fw = fw;
-            rect.fh = fh;
-            rect.feather = feather;
+            if (fw >= 2 && fh >= 2 &&
+                fx + fw <= _width && fy + fh <= _height &&
+                off + foveaYBytes + foveaUVBytes <= wireSize) {
+                [self ensureFoveaTexturesWidth:fw height:fh];
+
+                [_foveaY replaceRegion:MTLRegionMake2D(0, 0, fw, fh)
+                           mipmapLevel:0
+                             withBytes:wire + off
+                           bytesPerRow:fw];
+
+                [_foveaUV replaceRegion:MTLRegionMake2D(0, 0, fw / 2, fh / 2)
+                            mipmapLevel:0
+                              withBytes:wire + off + foveaYBytes
+                            bytesPerRow:fw];
+
+                uint64_t ySum = 0;
+                uint32_t yCnt = 0;
+                const uint8_t *fyPtr = wire + off;
+                for (size_t i = 0; i < foveaYBytes; i += 64) {
+                    ySum += fyPtr[i];
+                    yCnt++;
+                }
+                _lastFoveaAvgY = yCnt > 0 ? (uint32_t)(ySum / yCnt) : 0;
+
+                rect.fx = fx;
+                rect.fy = fy;
+                rect.fw = fw;
+                rect.fh = fh;
+                rect.feather = feather;
+            }
         }
     }
 

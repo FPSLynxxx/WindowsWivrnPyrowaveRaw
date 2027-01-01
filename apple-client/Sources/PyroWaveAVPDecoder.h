@@ -19,7 +19,7 @@ typedef struct PyroWaveFoveaRect {
     float tanTop;
     float tanBottom;
     float srcTan;
-    float pad0;
+    uint32_t frameFlags;
     float pad1;
     float pad2;
 } PyroWaveFoveaRect;
@@ -33,6 +33,7 @@ typedef struct PyroWaveFoveaRect {
 @property (nonatomic, readonly, nullable) id<MTLTexture> periphCr;
 @property (nonatomic, readonly, nullable) id<MTLTexture> foveaY;
 @property (nonatomic, readonly, nullable) id<MTLTexture> foveaUV;
+@property (nonatomic, readonly, nullable) id<MTLTexture> foveaRGBA;
 @property (nonatomic, readonly) PyroWaveFoveaRect lastFoveaRect;
 @property (nonatomic, readonly) uint32_t lastFoveaAvgY;
 @property (nonatomic, readonly) uint32_t lastPeriphAvgY;

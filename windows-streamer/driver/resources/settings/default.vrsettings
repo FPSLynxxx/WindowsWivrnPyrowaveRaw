@@ -1,0 +1,19 @@
+{
+  "driver_wivrn_pyrowave": {
+    "port": 9757,
+    "eye_width": 2160,
+    "eye_height": 2160,
+    "refresh_hz": 90.0,
+    "bitrate_mbps": 150,
+    "fovea_raw_size": 384,
+    "fovea_feather": 16,
+    "cpd_nyquist": 22.0,
+    "chroma_cpd_scale": 1.25,
+    "ipd_mm": 63.0,
+    "fov_deg": 110.0,
+    "universe_id": 30,
+    "tcp_only": false,
+    "perf_overlay": true,
+    "fovea_rgb444": true
+  }
+}

@@ -3,11 +3,14 @@
 #include <algorithm>
 #include <cstdint>
 #include <fstream>
+#include <iomanip>
 #include <sstream>
 #include <string>
 
 namespace wivrn_win
 {
+
+inline constexpr const char * kVrSettingsSection = "driver_wivrn_pyrowave";
 
 struct StreamerConfig
 {
@@ -20,7 +23,12 @@ struct StreamerConfig
 	uint16_t fovea_feather = 16;      // Cosine feather border width (luma px)
 	float cpd_nyquist = 22.0f;        // pyrowave-vr VR CSF Nyquist cycles/deg
 	float chroma_cpd_scale = 1.25f;   // pyrowave-vr VR chroma roll-off
-	bool tcp_only = false;
+	float ipd_mm = 63.0f;             // User IPD in millimeters
+	float fov_deg = 110.0f;           // Symmetric SteamVR capture FOV in degrees
+	uint64_t universe_id = 30;        // SteamVR chaperone universe ID
+	bool tcp_only = false;            // Default: paced UDP for 90 fps; toggleable to TCP-only
+	bool perf_overlay = true;         // Floating in-VR performance HUD overlay
+	bool fovea_rgb444 = true;         // True 24-bit raw RGB 4:4:4 fovea (zero chroma subsampling)
 };
 
 inline StreamerConfig load_config_file(const std::string & path)
@@ -70,10 +78,45 @@ inline StreamerConfig load_config_file(const std::string & path)
 			cfg.cpd_nyquist = static_cast<float>(std::clamp(v, 4.0, 64.0));
 		else if (parse_num("chroma_cpd_scale", v))
 			cfg.chroma_cpd_scale = static_cast<float>(std::clamp(v, 0.5, 4.0));
+		else if (parse_num("ipd_mm", v))
+			cfg.ipd_mm = static_cast<float>(std::clamp(v, 50.0, 80.0));
+		else if (parse_num("fov_deg", v))
+			cfg.fov_deg = static_cast<float>(std::clamp(v, 70.0, 130.0));
+		else if (parse_num("universe_id", v))
+			cfg.universe_id = static_cast<uint64_t>(std::max(1.0, v));
 		else if (line.find("\"tcp_only\"") != std::string::npos)
 			cfg.tcp_only = (line.find("true") != std::string::npos);
+		else if (line.find("\"perf_overlay\"") != std::string::npos)
+			cfg.perf_overlay = (line.find("true") != std::string::npos);
+		else if (line.find("\"fovea_rgb444\"") != std::string::npos)
+			cfg.fovea_rgb444 = (line.find("true") != std::string::npos);
 	}
 	return cfg;
+}
+
+inline bool save_config_file(const std::string & path, const StreamerConfig & cfg)
+{
+	std::ofstream f(path, std::ios::trunc);
+	if (!f.is_open())
+		return false;
+	f << "{\n"
+	  << "  \"port\": " << cfg.port << ",\n"
+	  << "  \"eye_width\": " << cfg.eye_width << ",\n"
+	  << "  \"eye_height\": " << cfg.eye_height << ",\n"
+	  << "  \"refresh_hz\": " << std::fixed << std::setprecision(1) << cfg.refresh_hz << ",\n"
+	  << "  \"bitrate_mbps\": " << cfg.bitrate_mbps << ",\n"
+	  << "  \"fovea_raw_size\": " << cfg.fovea_raw_size << ",\n"
+	  << "  \"fovea_feather\": " << cfg.fovea_feather << ",\n"
+	  << "  \"cpd_nyquist\": " << std::fixed << std::setprecision(2) << cfg.cpd_nyquist << ",\n"
+	  << "  \"chroma_cpd_scale\": " << std::fixed << std::setprecision(2) << cfg.chroma_cpd_scale << ",\n"
+	  << "  \"ipd_mm\": " << std::fixed << std::setprecision(1) << cfg.ipd_mm << ",\n"
+	  << "  \"fov_deg\": " << std::fixed << std::setprecision(1) << cfg.fov_deg << ",\n"
+	  << "  \"universe_id\": " << cfg.universe_id << ",\n"
+	  << "  \"tcp_only\": " << (cfg.tcp_only ? "true" : "false") << ",\n"
+	  << "  \"perf_overlay\": " << (cfg.perf_overlay ? "true" : "false") << ",\n"
+	  << "  \"fovea_rgb444\": " << (cfg.fovea_rgb444 ? "true" : "false") << "\n"
+	  << "}\n";
+	return true;
 }
 
 } // namespace wivrn_win

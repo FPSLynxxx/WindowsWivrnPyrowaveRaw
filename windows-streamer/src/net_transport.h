@@ -19,9 +19,12 @@ struct HeadsetPose
 	float gaze_left[2] = {0.5f, 0.5f};        // normalized [0..1]
 	float gaze_right[2] = {0.5f, 0.5f};       // normalized [0..1]
 	uint64_t timestamp_ns = 0;
+	// Native client asymmetric FOV tangents [left, right, top, bottom] (positive magnitudes; 0 = use driver default)
+	float eye_tangents[2][4] = {};
+	float ipd_meters = 0.0f;                  // Native client IPD in meters (0 = use driver default)
 };
 #pragma pack(pop)
-static_assert(sizeof(HeadsetPose) == 52, "HeadsetPose must match 52-byte wire layout");
+static_assert(sizeof(HeadsetPose) == 88, "HeadsetPose must match 88-byte wire layout");
 
 #pragma pack(push, 1)
 struct ShardHeader

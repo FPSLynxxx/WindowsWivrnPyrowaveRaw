@@ -6,6 +6,7 @@
  */
 
 #include "config.h"
+#include "live_stats.h"
 #include "net_transport.h"
 #include "pyrowave_hybrid_encoder.h"
 
@@ -21,6 +22,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <memory>
 #include <string>
 #include <vector>
@@ -48,6 +50,48 @@ void drv_log(const std::string & msg)
 		f << msg << "\n";
 }
 
+wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig & fallback)
+{
+	wivrn_win::StreamerConfig c = fallback;
+	auto * s = vr::VRSettings();
+	if (!s)
+		return c;
+	const char * sec = wivrn_win::kVrSettingsSection;
+	vr::EVRSettingsError err = vr::VRSettingsError_None;
+
+	auto read_i = [&](const char * k, int32_t def) -> int32_t {
+		err = vr::VRSettingsError_None;
+		int32_t v = s->GetInt32(sec, k, &err);
+		return (err == vr::VRSettingsError_None) ? v : def;
+	};
+	auto read_f = [&](const char * k, float def) -> float {
+		err = vr::VRSettingsError_None;
+		float v = s->GetFloat(sec, k, &err);
+		return (err == vr::VRSettingsError_None) ? v : def;
+	};
+	auto read_b = [&](const char * k, bool def) -> bool {
+		err = vr::VRSettingsError_None;
+		bool v = s->GetBool(sec, k, &err);
+		return (err == vr::VRSettingsError_None) ? v : def;
+	};
+
+	c.port = static_cast<uint16_t>(std::clamp<int32_t>(read_i("port", c.port), 1024, 65535));
+	c.eye_width = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_width", c.eye_width), 256, 4096)) & ~1u;
+	c.eye_height = static_cast<uint32_t>(std::clamp<int32_t>(read_i("eye_height", c.eye_height), 256, 4096)) & ~1u;
+	c.refresh_hz = std::clamp(read_f("refresh_hz", c.refresh_hz), 60.0f, 144.0f);
+	c.bitrate_mbps = static_cast<uint32_t>(std::clamp<int32_t>(read_i("bitrate_mbps", c.bitrate_mbps), 20, 1000));
+	c.fovea_raw_size = static_cast<uint16_t>(std::clamp<int32_t>(read_i("fovea_raw_size", c.fovea_raw_size), 0, 1024) & ~1);
+	c.fovea_feather = static_cast<uint16_t>(std::clamp<int32_t>(read_i("fovea_feather", c.fovea_feather), 0, 64));
+	c.cpd_nyquist = std::clamp(read_f("cpd_nyquist", c.cpd_nyquist), 4.0f, 64.0f);
+	c.chroma_cpd_scale = std::clamp(read_f("chroma_cpd_scale", c.chroma_cpd_scale), 0.5f, 4.0f);
+	c.ipd_mm = std::clamp(read_f("ipd_mm", c.ipd_mm), 50.0f, 80.0f);
+	c.fov_deg = std::clamp(read_f("fov_deg", c.fov_deg), 70.0f, 130.0f);
+	c.universe_id = static_cast<uint64_t>(std::max<int32_t>(1, read_i("universe_id", static_cast<int32_t>(c.universe_id))));
+	c.tcp_only = read_b("tcp_only", c.tcp_only);
+	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
+	return c;
+}
+
 class PyroWaveHmdDriver final : public vr::ITrackedDeviceServerDriver,
                                 public vr::IVRDisplayComponent,
                                 public vr::IVRVirtualDisplay
@@ -71,11 +115,11 @@ public:
 		vr::VRProperties()->SetStringProperty(props, vr::Prop_ModelNumber_String, "Steam Frame (WiVRn PyroWave)");
 		vr::VRProperties()->SetStringProperty(props, vr::Prop_ManufacturerName_String, "Valve / WiVRn");
 		vr::VRProperties()->SetStringProperty(props, vr::Prop_RenderModelName_String, "generic_hmd");
-		vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, 0.063f);
+		vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, cfg_.ipd_mm / 1000.0f);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserHeadToEyeDepthMeters_Float, 0.015f);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_DisplayFrequency_Float, cfg_.refresh_hz);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_SecondsFromVsyncToPhotons_Float, 0.011f);
-		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, 30);
+		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, cfg_.universe_id);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_IsOnDesktop_Bool, false);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_DisplayDebugMode_Bool, false);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_ContainsProximitySensor_Bool, true);
@@ -112,6 +156,7 @@ public:
 			ep.fovea_feather = cfg_.fovea_feather;
 			ep.cpd_nyquist = cfg_.cpd_nyquist;
 			ep.chroma_cpd_scale = cfg_.chroma_cpd_scale;
+			ep.fovea_rgb444 = cfg_.fovea_rgb444;
 
 			enc_left_ = std::make_unique<wivrn_win::PyroWaveHybridEncoder>(ep);
 			enc_right_ = std::make_unique<wivrn_win::PyroWaveHybridEncoder>(ep);
@@ -199,6 +244,61 @@ public:
 			vr::VRServerDriverHost()->TrackedDevicePoseUpdated(object_id_, GetPose(), sizeof(vr::DriverPose_t));
 			if (proximity_handle_ != vr::k_ulInvalidInputComponentHandle)
 				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
+
+			// Hot-reload live PyroWave / RAW Fovea / IPD / FOV settings from SteamVR VRSettings every ~0.5s
+			const auto now = std::chrono::steady_clock::now();
+			if (now - last_settings_poll_ >= std::chrono::milliseconds(500))
+			{
+				last_settings_poll_ = now;
+				auto next = load_steamvr_settings(cfg_);
+				const bool enc_changed =
+				        next.bitrate_mbps != cfg_.bitrate_mbps ||
+				        next.fovea_raw_size != cfg_.fovea_raw_size ||
+				        next.fovea_feather != cfg_.fovea_feather ||
+				        next.fovea_rgb444 != cfg_.fovea_rgb444 ||
+				        std::abs(next.cpd_nyquist - cfg_.cpd_nyquist) > 1e-3f ||
+				        std::abs(next.chroma_cpd_scale - cfg_.chroma_cpd_scale) > 1e-3f;
+				if (enc_changed)
+				{
+					cfg_.bitrate_mbps = next.bitrate_mbps;
+					cfg_.fovea_raw_size = next.fovea_raw_size;
+					cfg_.fovea_feather = next.fovea_feather;
+					cfg_.fovea_rgb444 = next.fovea_rgb444;
+					cfg_.cpd_nyquist = next.cpd_nyquist;
+					cfg_.chroma_cpd_scale = next.chroma_cpd_scale;
+					const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
+					if (enc_left_)
+						enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444);
+					if (enc_right_)
+						enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444);
+					drv_log("HotReload: bitrate=" + std::to_string(cfg_.bitrate_mbps) + "Mbps fovea=" +
+					        std::to_string(cfg_.fovea_raw_size) + "px rgb444=" + (cfg_.fovea_rgb444 ? "1" : "0") +
+					        " feather=" + std::to_string(cfg_.fovea_feather));
+				}
+				if (std::abs(next.ipd_mm - cfg_.ipd_mm) > 1e-3f)
+				{
+					cfg_.ipd_mm = next.ipd_mm;
+					auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
+					vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, cfg_.ipd_mm / 1000.0f);
+				}
+				if (std::abs(next.fov_deg - cfg_.fov_deg) > 1e-3f)
+				{
+					cfg_.fov_deg = next.fov_deg;
+				}
+			}
+
+			// Sync native Vision Pro IPD automatically when client reports it
+			if (net_ && net_->is_connected())
+			{
+				const auto hp = net_->latest_pose();
+				if (hp.ipd_meters > 0.045f && hp.ipd_meters < 0.085f && std::abs(hp.ipd_meters - last_client_ipd_) > 0.0005f)
+				{
+					last_client_ipd_ = hp.ipd_meters;
+					auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
+					vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, hp.ipd_meters);
+					drv_log("NativeClientIPD: " + std::to_string(hp.ipd_meters * 1000.0f) + " mm");
+				}
+			}
 		}
 	}
 
@@ -228,10 +328,24 @@ public:
 		*pnX = (eEye == vr::Eye_Left) ? 0 : cfg_.eye_width;
 	}
 
-	void GetProjectionRaw(vr::EVREye, float * pfLeft, float * pfRight, float * pfTop, float * pfBottom) override
+	void GetProjectionRaw(vr::EVREye eEye, float * pfLeft, float * pfRight, float * pfTop, float * pfBottom) override
 	{
-		// Symmetric 110 deg FOV matching Steam Frame optics
-		constexpr float tan_half = 1.428148f; // tan(55 deg)
+		if (net_ && net_->is_connected())
+		{
+			const auto hp = net_->latest_pose();
+			const int idx = (eEye == vr::Eye_Left) ? 0 : 1;
+			if (hp.eye_tangents[idx][0] > 0.1f && hp.eye_tangents[idx][1] > 0.1f &&
+			    hp.eye_tangents[idx][2] > 0.1f && hp.eye_tangents[idx][3] > 0.1f)
+			{
+				*pfLeft = -hp.eye_tangents[idx][0];
+				*pfRight = hp.eye_tangents[idx][1];
+				*pfTop = -hp.eye_tangents[idx][2];
+				*pfBottom = hp.eye_tangents[idx][3];
+				return;
+			}
+		}
+		const float half_rad = (cfg_.fov_deg * 0.5f) * 3.14159265358979323846f / 180.0f;
+		const float tan_half = std::tan(half_rad);
 		*pfLeft = -tan_half;
 		*pfRight = tan_half;
 		*pfTop = -tan_half;
@@ -318,24 +432,73 @@ public:
 			D3D11_MAPPED_SUBRESOURCE mapped{};
 			if (SUCCEEDED(d3d_ctx_->Map(staging_tex_, 0, D3D11_MAP_READ, 0, &mapped)))
 			{
+				const auto t_present_start = std::chrono::steady_clock::now();
 				const bool is_bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 				                      desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
 				const auto hp = net_->latest_pose();
 				const uint64_t fid = frame_counter_++;
 				const auto * base = static_cast<const uint8_t *>(mapped.pData);
 
-				bool okL = enc_left_->encode_rgba(base, mapped.RowPitch, is_bgra, hp.gaze_left[0], hp.gaze_left[1], wire_left_);
+				const auto t_enc0 = std::chrono::steady_clock::now();
+				const bool has_native_fov =
+				        (hp.eye_tangents[0][0] > 0.1f && hp.eye_tangents[1][0] > 0.1f);
+				const uint16_t frame_flags = has_native_fov ? 1u : 0u;
+
+				// Encode Left & Right eyes in parallel to cut Present() latency nearly in half
+				auto futR = std::async(std::launch::async, [&]() {
+					return enc_right_->encode_rgba(
+					        base + size_t(cfg_.eye_width) * 4,
+					        mapped.RowPitch,
+					        is_bgra,
+					        hp.gaze_right[0],
+					        hp.gaze_right[1],
+					        wire_right_,
+					        frame_flags);
+				});
+				bool okL = enc_left_->encode_rgba(
+				        base, mapped.RowPitch, is_bgra, hp.gaze_left[0], hp.gaze_left[1], wire_left_, frame_flags);
 				if (okL)
 					net_->send_frame(0, fid, wire_left_);
-				bool okR = enc_right_->encode_rgba(
-				        base + size_t(cfg_.eye_width) * 4,
-				        mapped.RowPitch,
-				        is_bgra,
-				        hp.gaze_right[0],
-				        hp.gaze_right[1],
-				        wire_right_);
+				bool okR = futR.get();
 				if (okR)
 					net_->send_frame(1, fid, wire_right_);
+				const auto t_enc1 = std::chrono::steady_clock::now();
+
+				// Publish live telemetry to shared memory for the VR Performance Overlay HUD
+				const double enc_ms = std::chrono::duration<double, std::milli>(t_enc1 - t_enc0).count();
+				const double dt_s = (last_present_tp_.time_since_epoch().count() > 0)
+				                            ? std::chrono::duration<double>(t_enc1 - last_present_tp_).count()
+				                            : (1.0 / std::max(30.0f, cfg_.refresh_hz));
+				last_present_tp_ = t_enc1;
+				const float inst_fps = (dt_s > 1e-4) ? static_cast<float>(1.0 / dt_s) : cfg_.refresh_hz;
+				ema_fps_ = (ema_fps_ < 1.0f) ? inst_fps : (ema_fps_ * 0.9f + inst_fps * 0.1f);
+				ema_enc_ms_ = (ema_enc_ms_ < 0.01f) ? float(enc_ms) : (ema_enc_ms_ * 0.85f + float(enc_ms) * 0.15f);
+				const float pres_ms = static_cast<float>(std::chrono::duration<double, std::milli>(t_enc1 - t_present_start).count());
+				ema_pres_ms_ = (ema_pres_ms_ < 0.01f) ? pres_ms : (ema_pres_ms_ * 0.85f + pres_ms * 0.15f);
+
+				const double total_bytes = double(wire_left_.size() + wire_right_.size());
+				const double raw_bytes = (cfg_.fovea_raw_size > 0) ? (double(cfg_.fovea_raw_size) * cfg_.fovea_raw_size * 1.5 * 2.0) : 0.0;
+				const double total_mbps = (total_bytes * 8.0 * ema_fps_) / 1e6;
+				const double raw_mbps = (raw_bytes * 8.0 * ema_fps_) / 1e6;
+
+				wivrn_win::LiveStatsData st{};
+				st.connected = net_->is_connected() ? 1u : 0u;
+				st.tcp_only = cfg_.tcp_only ? 1u : 0u;
+				st.eye_width = cfg_.eye_width;
+				st.eye_height = cfg_.eye_height;
+				st.fovea_raw_size = cfg_.fovea_raw_size;
+				st.fovea_feather = cfg_.fovea_feather;
+				st.bytes_left = static_cast<uint32_t>(wire_left_.size());
+				st.bytes_right = static_cast<uint32_t>(wire_right_.size());
+				st.fps = ema_fps_;
+				st.encode_ms = ema_enc_ms_;
+				st.present_ms = ema_pres_ms_;
+				st.total_mbps = static_cast<float>(total_mbps);
+				st.raw_fovea_mbps = static_cast<float>(raw_mbps);
+				st.periph_mbps = static_cast<float>(std::max(0.0, total_mbps - raw_mbps));
+				st.frame_count = fid + 1;
+				st.last_update_ms = GetTickCount64();
+				stats_writer_.publish(st);
 
 				if (fid == 0 || fid == 60 || (fid % 300) == 0)
 				{
@@ -405,6 +568,13 @@ private:
 	uint64_t frame_counter_ = 0;
 	int present_err_logged_ = 0;
 	std::chrono::steady_clock::time_point next_vsync_{};
+	std::chrono::steady_clock::time_point last_settings_poll_{};
+	std::chrono::steady_clock::time_point last_present_tp_{};
+	float ema_fps_ = 0.0f;
+	float ema_enc_ms_ = 0.0f;
+	float ema_pres_ms_ = 0.0f;
+	float last_client_ipd_ = 0.0f;
+	wivrn_win::LiveStatsWriter stats_writer_;
 };
 
 class PyroWaveServerProvider final : public vr::IServerTrackedDeviceProvider
@@ -413,7 +583,7 @@ public:
 	vr::EVRInitError Init(vr::IVRDriverContext * pDriverContext) override
 	{
 		VR_INIT_SERVER_DRIVER_CONTEXT(pDriverContext);
-		cfg_ = wivrn_win::load_config_file(get_config_path());
+		cfg_ = load_steamvr_settings(wivrn_win::load_config_file(get_config_path()));
 		net_ = std::make_unique<wivrn_win::NetTransport>();
 		net_->start(cfg_.port, cfg_.tcp_only);
 

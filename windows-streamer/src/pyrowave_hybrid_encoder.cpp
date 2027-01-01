@@ -62,13 +62,35 @@ PyroWaveHybridEncoder::~PyroWaveHybridEncoder()
 		pyrowave_device_destroy(pw_device_);
 }
 
+void PyroWaveHybridEncoder::update_runtime_params(
+        uint32_t target_bitrate_bps,
+        uint16_t fovea_raw_size,
+        uint16_t fovea_feather,
+        float cpd_nyquist,
+        float chroma_cpd_scale,
+        bool fovea_rgb444)
+{
+	std::lock_guard<std::mutex> lock(param_mtx_);
+	params_.target_bitrate_bps = std::clamp(target_bitrate_bps, 5'000'000u, 500'000'000u);
+	params_.fovea_raw_size = static_cast<uint16_t>(std::clamp<uint32_t>(fovea_raw_size, 0u, 1024u) & ~1u);
+	params_.fovea_feather = static_cast<uint16_t>(std::clamp<uint32_t>(fovea_feather, 0u, 64u));
+	const bool csf_changed = (std::abs(params_.cpd_nyquist - cpd_nyquist) > 1e-3f) ||
+	                         (std::abs(params_.chroma_cpd_scale - chroma_cpd_scale) > 1e-3f);
+	params_.cpd_nyquist = std::clamp(cpd_nyquist, 4.0f, 64.0f);
+	params_.chroma_cpd_scale = std::clamp(chroma_cpd_scale, 0.5f, 4.0f);
+	params_.fovea_rgb444 = fovea_rgb444;
+	if (csf_changed && pw_encoder_)
+		pyrowave_encoder_set_csf_params(pw_encoder_, params_.cpd_nyquist, params_.chroma_cpd_scale);
+}
+
 bool PyroWaveHybridEncoder::encode_rgba(
         const uint8_t * rgba,
         uint32_t row_pitch_bytes,
         bool is_bgra,
         float gaze_u,
         float gaze_v,
-        std::vector<uint8_t> & out_wire_frame)
+        std::vector<uint8_t> & out_wire_frame,
+        uint16_t frame_flags)
 {
 	const uint32_t w = params_.width;
 	const uint32_t h = params_.height;
@@ -112,17 +134,36 @@ bool PyroWaveHybridEncoder::encode_rgba(
 		}
 	}
 
-	return encode_nv12(nv12_scratch_.data(), gaze_u, gaze_v, out_wire_frame);
+	return encode_internal(nv12_scratch_.data(), rgba, row_pitch_bytes, is_bgra, gaze_u, gaze_v, out_wire_frame, frame_flags);
 }
 
 bool PyroWaveHybridEncoder::encode_nv12(
         const uint8_t * nv12,
         float gaze_u,
         float gaze_v,
-        std::vector<uint8_t> & out_wire_frame)
+        std::vector<uint8_t> & out_wire_frame,
+        uint16_t frame_flags)
 {
-	const uint32_t w = params_.width;
-	const uint32_t h = params_.height;
+	return encode_internal(nv12, nullptr, 0, false, gaze_u, gaze_v, out_wire_frame, frame_flags);
+}
+
+bool PyroWaveHybridEncoder::encode_internal(
+        const uint8_t * nv12,
+        const uint8_t * rgba,
+        uint32_t rgba_row_pitch,
+        bool is_bgra,
+        float gaze_u,
+        float gaze_v,
+        std::vector<uint8_t> & out_wire_frame,
+        uint16_t frame_flags)
+{
+	HybridEncodeParams local_params;
+	{
+		std::lock_guard<std::mutex> lock(param_mtx_);
+		local_params = params_;
+	}
+	const uint32_t w = local_params.width;
+	const uint32_t h = local_params.height;
 	const size_t y_bytes = size_t(w) * h;
 
 	pyrowave_cpu_buffer cpu_buf{};
@@ -136,9 +177,9 @@ bool PyroWaveHybridEncoder::encode_nv12(
 	cpu_buf.row_stride_in_bytes[1] = w;
 	cpu_buf.plane_size_in_bytes[1] = y_bytes / 2;
 
-	const float fps = std::max(params_.fps, 30.0f);
+	const float fps = std::max(local_params.fps, 30.0f);
 	const size_t target_bytes = std::clamp<size_t>(
-	        static_cast<size_t>((double(params_.target_bitrate_bps) / fps) / 8.0),
+	        static_cast<size_t>((double(local_params.target_bitrate_bps) / fps) / 8.0),
 	        16'384,
 	        2'097'152);
 
@@ -168,19 +209,27 @@ bool PyroWaveHybridEncoder::encode_nv12(
 		return false;
 
 	uint16_t fx = 0, fy = 0, fw = 0, fh = 0;
-	if (params_.fovea_raw_size > 0)
+	if (local_params.fovea_raw_size > 0)
 	{
 		const uint32_t cx = static_cast<uint32_t>(std::clamp(gaze_u, 0.0f, 1.0f) * float(w));
 		const uint32_t cy = static_cast<uint32_t>(std::clamp(gaze_v, 0.0f, 1.0f) * float(h));
-		fw = static_cast<uint16_t>(std::min<uint32_t>(params_.fovea_raw_size, w) & ~1u);
-		fh = static_cast<uint16_t>(std::min<uint32_t>(params_.fovea_raw_size, h) & ~1u);
+		fw = static_cast<uint16_t>(std::min<uint32_t>(local_params.fovea_raw_size, w) & ~1u);
+		fh = static_cast<uint16_t>(std::min<uint32_t>(local_params.fovea_raw_size, h) & ~1u);
 		const int32_t x0 = std::clamp<int32_t>(int32_t(cx) - int32_t(fw) / 2, 0, int32_t(w) - int32_t(fw));
 		const int32_t y0 = std::clamp<int32_t>(int32_t(cy) - int32_t(fh) / 2, 0, int32_t(h) - int32_t(fh));
 		fx = static_cast<uint16_t>(x0 & ~1);
 		fy = static_cast<uint16_t>(y0 & ~1);
 	}
 
-	const size_t fovea_bytes = (fw > 0 && fh > 0) ? (size_t(fw) * fh * 3 / 2) : 0;
+	const bool use_rgb444 = (fw > 0 && fh > 0 && local_params.fovea_rgb444 && rgba != nullptr);
+	if (use_rgb444)
+		frame_flags |= PYROWAVE_FLAG_FOVEA_RGB8;
+	else
+		frame_flags &= static_cast<uint16_t>(~PYROWAVE_FLAG_FOVEA_RGB8);
+
+	const size_t fovea_bytes = (fw > 0 && fh > 0)
+	                                   ? (use_rgb444 ? (size_t(fw) * fh * 3) : (size_t(fw) * fh * 3 / 2))
+	                                   : 0;
 	size_t total_wire = sizeof(uint32_t) * 2 + sizeof(uint16_t) * 6 + fovea_bytes;
 	for (size_t i = 0; i < out_packets; ++i)
 		total_wire += sizeof(uint16_t) + packets_[i].size;
@@ -203,23 +252,43 @@ bool PyroWaveHybridEncoder::encode_nv12(
 		dst += packets_[i].size;
 	}
 
-	const uint16_t feather = (fw > 0 && fh > 0) ? std::min<uint16_t>(params_.fovea_feather, std::min(fw, fh) / 4) : 0;
-	const uint16_t fhdr[6] = {fx, fy, fw, fh, feather, 0u};
+	const uint16_t feather = (fw > 0 && fh > 0) ? std::min<uint16_t>(local_params.fovea_feather, std::min(fw, fh) / 4) : 0;
+	const uint16_t fhdr[6] = {fx, fy, fw, fh, feather, frame_flags};
 	std::memcpy(dst, fhdr, sizeof(fhdr));
 	dst += sizeof(fhdr);
 
 	if (fw > 0 && fh > 0)
 	{
-		for (uint16_t r = 0; r < fh; ++r)
+		if (use_rgb444)
 		{
-			std::memcpy(dst, nv12 + size_t(fy + r) * w + fx, fw);
-			dst += fw;
+			const int r_off = is_bgra ? 2 : 0;
+			const int b_off = is_bgra ? 0 : 2;
+			for (uint16_t r = 0; r < fh; ++r)
+			{
+				const uint8_t * row = rgba + size_t(fy + r) * rgba_row_pitch + size_t(fx) * 4;
+				for (uint16_t c = 0; c < fw; ++c)
+				{
+					dst[0] = row[r_off];
+					dst[1] = row[1];
+					dst[2] = row[b_off];
+					dst += 3;
+					row += 4;
+				}
+			}
 		}
-		const uint8_t * uv_src = nv12 + y_bytes;
-		for (uint16_t r = 0; r < fh / 2; ++r)
+		else
 		{
-			std::memcpy(dst, uv_src + size_t(fy / 2 + r) * w + fx, fw);
-			dst += fw;
+			for (uint16_t r = 0; r < fh; ++r)
+			{
+				std::memcpy(dst, nv12 + size_t(fy + r) * w + fx, fw);
+				dst += fw;
+			}
+			const uint8_t * uv_src = nv12 + y_bytes;
+			for (uint16_t r = 0; r < fh / 2; ++r)
+			{
+				std::memcpy(dst, uv_src + size_t(fy / 2 + r) * w + fx, fw);
+				dst += fw;
+			}
 		}
 	}
 
