@@ -73,17 +73,30 @@ Kirigami.ScrollablePage {
             }
 
             Controls.Label {
-                Kirigami.FormData.label: i18n("Est. RAW fovea bandwidth:")
+                Kirigami.FormData.label: i18n("Bandwidth split:")
                 enabled: pyrowave_enabled.checked
-                opacity: 0.75
+                opacity: 0.85
                 text: {
                     var sz = Math.round(fovea_raw_size.value);
+                    var periphMbps = 150.0;
                     if (sz === 0)
-                        return i18n("0 Mbps (pure PyroWave)");
+                        return i18n("Periph: ~%1 Mbps (100%) | RAW Fovea: 0 Mbps (0%)", Math.round(periphMbps));
                     var bytesPerSample = pyrowave_tenbit.checked ? 2.0 : 1.0;
-                    var mbps = (sz * sz * 1.5 * bytesPerSample * 8.0 * 2.0 * 90.0) / 1e6;
-                    return i18n("~%1 Mbps (2 eyes @ 90 Hz)", Math.round(mbps));
+                    var rawMbps = (sz * sz * 1.5 * bytesPerSample * 8.0 * 2.0 * 90.0) / 1e6;
+                    var totalMbps = periphMbps + rawMbps;
+                    var pPct = Math.round((periphMbps / totalMbps) * 100.0);
+                    var fPct = 100 - pPct;
+                    return i18n("Total: ~%1 Mbps  |  Periph: ~%2 Mbps (%3%)  |  RAW Fovea: ~%4 Mbps (%5%)",
+                                Math.round(totalMbps), Math.round(periphMbps), pPct, Math.round(rawMbps), fPct);
                 }
+            }
+
+            Controls.CheckBox {
+                id: fovea_debug_box
+                Kirigami.FormData.label: i18n("Debug overlay:")
+                text: i18n("Show 3 px highlight box around RAW fovea")
+                enabled: pyrowave_enabled.checked && fovea_raw_size.value > 0
+                checked: Settings.pyrowaveFoveaDebugBox
             }
 
             RowLayout {
@@ -193,6 +206,7 @@ Kirigami.ScrollablePage {
             Settings.pyrowaveFoveaFeather = Math.round(fovea_feather.value);
             Settings.pyrowaveCpdNyquist = cpd_nyquist.value;
             Settings.pyrowaveChromaCpdScale = chroma_cpd_scale.value;
+            Settings.pyrowaveFoveaDebugBox = fovea_debug_box.checked;
         }
     }
 
@@ -203,6 +217,7 @@ Kirigami.ScrollablePage {
         fovea_feather.value = Settings.pyrowaveFoveaFeather;
         cpd_nyquist.value = Settings.pyrowaveCpdNyquist;
         chroma_cpd_scale.value = Settings.pyrowaveChromaCpdScale;
+        fovea_debug_box.checked = Settings.pyrowaveFoveaDebugBox;
     }
 
     Shortcut {

@@ -28,8 +28,9 @@ class video_encoder_pyrowave : public video_encoder
 	vk::raii::CommandPool cmd_pool;
 
 	uint8_t bit_depth;
-	uint16_t fovea_raw_size = 384;
+	uint16_t fovea_raw_size = 256;
 	uint16_t fovea_feather = 16;
+	bool fovea_debug_box = false;
 	pyrowave_device pw_device = nullptr;
 	pyrowave_encoder pw_encoder = nullptr;
 

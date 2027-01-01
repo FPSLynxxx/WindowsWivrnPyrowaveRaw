@@ -352,6 +352,7 @@ const std::vector<config_field> & configuration::config_fields()
 	        scalar("pyrowave_fovea_feather", &configuration::pyrowave_fovea_feather),
 	        scalar("pyrowave_cpd_nyquist", &configuration::pyrowave_cpd_nyquist),
 	        scalar("pyrowave_chroma_cpd_scale", &configuration::pyrowave_chroma_cpd_scale),
+	        scalar("pyrowave_fovea_debug_box", &configuration::pyrowave_fovea_debug_box),
 	        scalar("usb_network", &configuration::usb_network),
 	        scalar("height_offset_standing", &configuration::height_offset_standing),
 	        scalar("height_offset_seated", &configuration::height_offset_seated),

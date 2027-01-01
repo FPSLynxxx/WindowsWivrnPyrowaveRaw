@@ -95,6 +95,7 @@ public:
 	Q_PROPERTY(int pyrowaveFoveaFeather READ pyrowaveFoveaFeather WRITE set_pyrowaveFoveaFeather NOTIFY pyrowaveFoveaFeatherChanged)
 	Q_PROPERTY(double pyrowaveCpdNyquist READ pyrowaveCpdNyquist WRITE set_pyrowaveCpdNyquist NOTIFY pyrowaveCpdNyquistChanged)
 	Q_PROPERTY(double pyrowaveChromaCpdScale READ pyrowaveChromaCpdScale WRITE set_pyrowaveChromaCpdScale NOTIFY pyrowaveChromaCpdScaleChanged)
+	Q_PROPERTY(bool pyrowaveFoveaDebugBox READ pyrowaveFoveaDebugBox WRITE set_pyrowaveFoveaDebugBox NOTIFY pyrowaveFoveaDebugBoxChanged)
 
 	SETTER_GETTER_NOTIFY(bool, simpleConfig)
 	SETTER_GETTER_NOTIFY(encoder_name, encoder)
@@ -116,6 +117,7 @@ public:
 	SETTER_GETTER_NOTIFY(int, pyrowaveFoveaFeather)
 	SETTER_GETTER_NOTIFY(double, pyrowaveCpdNyquist)
 	SETTER_GETTER_NOTIFY(double, pyrowaveChromaCpdScale)
+	SETTER_GETTER_NOTIFY(bool, pyrowaveFoveaDebugBox)
 private:
 	nlohmann::json m_jsonSettings = nlohmann::json::object();
 	nlohmann::json m_originalSettings;

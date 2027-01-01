@@ -366,10 +366,11 @@ struct headset_info_packet
 
 	struct pyrowave_options
 	{
-		uint16_t fovea_raw_size = 384;
+		uint16_t fovea_raw_size = 256;
 		uint16_t fovea_feather = 16;
 		float cpd_nyquist = 22.0f;
 		float chroma_cpd_scale = 1.25f;
+		bool fovea_debug_box = false;
 	};
 	pyrowave_options pyrowave{};
 

@@ -20,7 +20,9 @@
 namespace
 {
 
-constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u; // "PYRW"
+constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u;    // "PYRW" (v2)
+constexpr uint32_t PYROWAVE_FRAME_MAGIC_V3 = 0x58525950u; // "PYRX" (v3 with auto-sync width/height)
+constexpr uint16_t PYROWAVE_FLAG_FOVEA_DEBUG_BOX = 4u;
 
 struct pyrowave_blit_handle : public wivrn::decoder::blit_handle
 {
@@ -294,18 +296,40 @@ void pyrowave_decoder::frame_completed(
 
 	uint32_t magic = 0;
 	uint32_t pkt_count = 0;
+	size_t offset = 0;
 	std::memcpy(&magic, frame_bytes.data(), sizeof(magic));
-	std::memcpy(&pkt_count, frame_bytes.data() + sizeof(magic), sizeof(pkt_count));
-	if (magic != PYROWAVE_FRAME_MAGIC || pkt_count == 0)
+	offset += sizeof(magic);
+	if (magic == PYROWAVE_FRAME_MAGIC_V3)
+	{
+		if (frame_bytes.size() < sizeof(uint32_t) * 2 + sizeof(uint16_t) * 2)
+		{
+			frame_bytes.clear();
+			return;
+		}
+		offset += sizeof(uint16_t) * 2; // u16 width, u16 height
+		std::memcpy(&pkt_count, frame_bytes.data() + offset, sizeof(pkt_count));
+		offset += sizeof(pkt_count);
+	}
+	else if (magic == PYROWAVE_FRAME_MAGIC)
+	{
+		std::memcpy(&pkt_count, frame_bytes.data() + offset, sizeof(pkt_count));
+		offset += sizeof(pkt_count);
+	}
+	else
 	{
 		spdlog::warn("Invalid PyroWave frame header on stream {}", stream_index);
+		frame_bytes.clear();
+		return;
+	}
+	if (pkt_count == 0)
+	{
+		spdlog::warn("Invalid PyroWave packet count on stream {}", stream_index);
 		frame_bytes.clear();
 		return;
 	}
 
 	pyrowave_decoder_clear(pw_decoder);
 
-	size_t offset = sizeof(uint32_t) * 2;
 	uint32_t pushed = 0;
 	for (uint32_t i = 0; i < pkt_count && offset + sizeof(uint16_t) <= frame_bytes.size(); ++i)
 	{
@@ -519,6 +543,38 @@ void pyrowave_decoder::frame_completed(
 					}
 				}
 			}
+
+			// Optional 3 px bright cyan/green debug highlight box around RAW fovea rect (NV12)
+			if ((fflags & PYROWAVE_FLAG_FOVEA_DEBUG_BOX) != 0u)
+			{
+				const uint16_t bw = std::min<uint16_t>(3, std::min(fw, fh) / 4);
+				for (uint16_t r = 0; r < fh; ++r)
+				{
+					uint8_t * yrow = dst_y + size_t(fy + r) * extent.width + fx;
+					if (r < bw || r >= fh - bw)
+					{
+						std::memset(yrow, 215, fw);
+					}
+					else
+					{
+						std::memset(yrow, 215, bw);
+						std::memset(yrow + fw - bw, 215, bw);
+					}
+				}
+				const uint16_t uv_bw = std::max<uint16_t>(1, bw / 2);
+				for (uint16_t r = 0; r < uv_h; ++r)
+				{
+					uint8_t * uvrow = dst_uv + size_t(uv_y0 + r) * extent.width + fx;
+					for (uint16_t c = 0; c < uv_w; ++c)
+					{
+						if (r < uv_bw || r >= uv_h - uv_bw || c < uv_bw || c >= uv_w - uv_bw)
+						{
+							uvrow[2 * c + 0] = 100; // Cb (cyan/green)
+							uvrow[2 * c + 1] = 40;  // Cr (green)
+						}
+					}
+				}
+			}
 		}
 		else
 		{
@@ -584,6 +640,34 @@ void pyrowave_decoder::frame_completed(
 						const float w = wy * edge_weight(c, uv_w, uv_f);
 						for (int k = 0; k < 2; ++k)
 							drow[2 * c + k] = static_cast<uint16_t>(std::lround(drow[2 * c + k] * (1.0f - w) + srow[2 * c + k] * w));
+					}
+				}
+			}
+
+			// Optional 3 px bright cyan/green debug highlight box around RAW fovea rect (P010)
+			if ((fflags & PYROWAVE_FLAG_FOVEA_DEBUG_BOX) != 0u)
+			{
+				const uint16_t bw = std::min<uint16_t>(3, std::min(fw, fh) / 4);
+				for (uint16_t r = 0; r < fh; ++r)
+				{
+					uint16_t * yrow = dst_y + size_t(fy + r) * extent.width + fx;
+					for (uint16_t c = 0; c < fw; ++c)
+					{
+						if (r < bw || r >= fh - bw || c < bw || c >= fw - bw)
+							yrow[c] = static_cast<uint16_t>(215u << 8);
+					}
+				}
+				const uint16_t uv_bw = std::max<uint16_t>(1, bw / 2);
+				for (uint16_t r = 0; r < uv_h; ++r)
+				{
+					uint16_t * uvrow = dst_uv + size_t(uv_y0 + r) * extent.width + fx;
+					for (uint16_t c = 0; c < uv_w; ++c)
+					{
+						if (r < uv_bw || r >= uv_h - uv_bw || c < uv_bw || c >= uv_w - uv_bw)
+						{
+							uvrow[2 * c + 0] = static_cast<uint16_t>(100u << 8);
+							uvrow[2 * c + 1] = static_cast<uint16_t>(40u << 8);
+						}
 					}
 				}
 			}

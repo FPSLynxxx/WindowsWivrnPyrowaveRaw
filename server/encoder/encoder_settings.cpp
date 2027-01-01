@@ -325,6 +325,7 @@ std::array<encoder_settings, 3> get_encoder_settings(wivrn::vk_bundle & bundle, 
 			dst.options.try_emplace("fovea_feather", std::to_string(info.pyrowave.fovea_feather));
 			dst.options.try_emplace("cpd_nyquist", std::to_string(info.pyrowave.cpd_nyquist));
 			dst.options.try_emplace("chroma_cpd_scale", std::to_string(info.pyrowave.chroma_cpd_scale));
+			dst.options.try_emplace("fovea_debug_box", info.pyrowave.fovea_debug_box ? "1" : "0");
 		}
 #endif
 	}

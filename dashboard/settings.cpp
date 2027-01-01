@@ -137,6 +137,7 @@ void Settings::emitAllChanged()
 	pyrowaveFoveaFeatherChanged();
 	pyrowaveCpdNyquistChanged();
 	pyrowaveChromaCpdScaleChanged();
+	pyrowaveFoveaDebugBoxChanged();
 }
 
 void Settings::load(const wivrn_server * server)
@@ -732,7 +733,7 @@ int Settings::pyrowaveFoveaRawSize() const
 	{
 		try { return std::clamp(std::stoi(*v), 0, 1024) & ~1; } catch (...) {}
 	}
-	return 384;
+	return 256;
 }
 
 void Settings::set_pyrowaveFoveaRawSize(const int & value)
@@ -798,6 +799,21 @@ void Settings::set_pyrowaveChromaCpdScale(const double & value)
 	pyrowaveChromaCpdScaleChanged();
 }
 
+bool Settings::pyrowaveFoveaDebugBox() const
+{
+	if (auto v = pyrowave_option("fovea_debug_box"))
+		return (*v == "1" || *v == "true" || *v == "True");
+	return false;
+}
+
+void Settings::set_pyrowaveFoveaDebugBox(const bool & value)
+{
+	if (value == pyrowaveFoveaDebugBox())
+		return;
+	set_pyrowave_option("fovea_debug_box", value ? "1" : "0");
+	pyrowaveFoveaDebugBoxChanged();
+}
+
 void Settings::reset_pyrowave_defaults()
 {
 	if (auto it = m_jsonSettings.find("encoder"); it != m_jsonSettings.end())
@@ -811,6 +827,7 @@ void Settings::reset_pyrowave_defaults()
 				opts->erase("fovea_feather");
 				opts->erase("cpd_nyquist");
 				opts->erase("chroma_cpd_scale");
+				opts->erase("fovea_debug_box");
 				if (opts->empty())
 					obj.erase("options");
 			}
@@ -827,6 +844,7 @@ void Settings::reset_pyrowave_defaults()
 	pyrowaveFoveaFeatherChanged();
 	pyrowaveCpdNyquistChanged();
 	pyrowaveChromaCpdScaleChanged();
+	pyrowaveFoveaDebugBoxChanged();
 }
 
 bool Settings::flatpak() const

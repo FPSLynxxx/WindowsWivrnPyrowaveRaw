@@ -19,7 +19,10 @@
 namespace
 {
 
-constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u; // "PYRW"
+constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u;    // "PYRW" (v2)
+constexpr uint32_t PYROWAVE_FRAME_MAGIC_V3 = 0x58525950u; // "PYRX" (v3 with auto-sync width/height)
+constexpr uint16_t PYROWAVE_FLAG_TENBIT = 1u;
+constexpr uint16_t PYROWAVE_FLAG_FOVEA_DEBUG_BOX = 4u;
 constexpr size_t PYROWAVE_PACKET_BOUNDARY = 1200;
 
 class pyrowave_idr_handler : public wivrn::idr_handler
@@ -125,6 +128,10 @@ wivrn::video_encoder_pyrowave::video_encoder_pyrowave(
 	if (auto it = settings.options.find("fovea_feather"); it != settings.options.end())
 	{
 		try { fovea_feather = static_cast<uint16_t>(std::clamp(std::stoi(it->second), 0, 64)); } catch (...) {}
+	}
+	if (auto it = settings.options.find("fovea_debug_box"); it != settings.options.end())
+	{
+		fovea_debug_box = (it->second == "1" || it->second == "true" || it->second == "True");
 	}
 	// Alpha stream (stream_idx >= 2) stays pure PyroWave; color eye streams carry raw fovea patch
 	if (stream_idx >= 2)
@@ -405,21 +412,27 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_pyrowave::encode(
 	const size_t fovea_uv_bytes = (size_t(fw) * fh / 2) * bps;
 	const size_t fovea_payload_bytes = (fw > 0 && fh > 0) ? (fovea_y_bytes + fovea_uv_bytes) : 0;
 
-	// Frame format:
-	// [u32 magic][u32 packet_count]
+	// Frame format (PYRX v3):
+	// [u32 magic][u16 width][u16 height][u32 packet_count]
 	//   [u16 pkt_size][pkt_bytes...] * packet_count
 	// [u16 fx][u16 fy][u16 fw][u16 fh][u16 feather][u16 flags]
 	//   [raw Y patch][raw interleaved CbCr patch] (when fw > 0 && fh > 0)
-	size_t total_wire = sizeof(uint32_t) * 2 + sizeof(uint16_t) * 6 + fovea_payload_bytes;
+	size_t total_wire = sizeof(uint32_t) + sizeof(uint16_t) * 2 + sizeof(uint32_t) + sizeof(uint16_t) * 6 + fovea_payload_bytes;
 	for (size_t i = 0; i < out_packets; ++i)
 		total_wire += sizeof(uint16_t) + packets[i].size;
 
 	auto framed = std::make_shared<std::vector<uint8_t>>(total_wire);
 	uint8_t * dst = framed->data();
-	uint32_t magic = PYROWAVE_FRAME_MAGIC;
+	uint32_t magic = PYROWAVE_FRAME_MAGIC_V3;
+	uint16_t hdr_w = static_cast<uint16_t>(extent.width);
+	uint16_t hdr_h = static_cast<uint16_t>(extent.height);
 	uint32_t count = static_cast<uint32_t>(out_packets);
 	std::memcpy(dst, &magic, sizeof(magic));
 	dst += sizeof(magic);
+	std::memcpy(dst, &hdr_w, sizeof(hdr_w));
+	dst += sizeof(hdr_w);
+	std::memcpy(dst, &hdr_h, sizeof(hdr_h));
+	dst += sizeof(hdr_h);
 	std::memcpy(dst, &count, sizeof(count));
 	dst += sizeof(count);
 
@@ -433,7 +446,9 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_pyrowave::encode(
 	}
 
 	const uint16_t feather = (fw > 0 && fh > 0) ? std::min<uint16_t>(fovea_feather, std::min(fw, fh) / 4) : 0;
-	const uint16_t flags = (bit_depth == 10) ? 1u : 0u;
+	uint16_t flags = (bit_depth == 10) ? PYROWAVE_FLAG_TENBIT : 0u;
+	if (fovea_debug_box)
+		flags |= PYROWAVE_FLAG_FOVEA_DEBUG_BOX;
 	const uint16_t fhdr[6] = {fx, fy, fw, fh, feather, flags};
 	std::memcpy(dst, fhdr, sizeof(fhdr));
 	dst += sizeof(fhdr);

@@ -290,6 +290,7 @@ std::shared_ptr<scenes::stream> scenes::stream::create(std::unique_ptr<wivrn_ses
 		        .fovea_feather = config.pyrowave_fovea_feather,
 		        .cpd_nyquist = config.pyrowave_cpd_nyquist,
 		        .chroma_cpd_scale = config.pyrowave_chroma_cpd_scale,
+		        .fovea_debug_box = config.pyrowave_fovea_debug_box,
 		};
 
 		info.battery_status = self->instance.has_extension(XR_EXT_INTERACTION_PROFILE_BATTERY_STATE_DISPLAY_EXTENSION_NAME);

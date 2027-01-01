@@ -1056,6 +1056,20 @@ void settings_pyrowave(const settings_context & ctx)
 	});
 
 	list.push_back({
+	        .id = "##pyrowave_fovea_debug_box",
+	        .label = _C("setting name", "RAW fovea debug box"),
+	        .description = _("Draw a 3 px highlight border around the live uncompressed RAW fovea patch."),
+	        .ui = ui_kind::toggle,
+	        .get_bool = [&config] { return config.pyrowave_fovea_debug_box; },
+	        .set_bool = [&config](bool v) {
+		        config.pyrowave_fovea_debug_box = v;
+		        config.save(); },
+	        .default_bool = default_config.pyrowave_fovea_debug_box,
+	        .enabled = [&ctx, &config, pyrowave_on] { return not ctx.in_game and pyrowave_on and config.pyrowave_fovea_raw_size > 0; },
+	        .disabled_tooltip = pyrowave_on ? disconnect_tip : _("Enable PyroWave first."),
+	});
+
+	list.push_back({
 	        .id = "##pyrowave_cpd_nyquist",
 	        .label = _C("setting name", "CSF Nyquist"),
 	        .description = _("Perceptual Contrast Sensitivity Function angular density in cycles per degree (default 22)."),
@@ -1092,7 +1106,7 @@ void settings_pyrowave(const settings_context & ctx)
 	list.push_back({
 	        .id = "##pyrowave_reset",
 	        .label = _C("setting name", "Reset PyroWave defaults"),
-	        .description = _("Restore RAW fovea size (384 px), feather (16 px), and CSF tuning to defaults."),
+	        .description = _("Restore RAW fovea size (256 px), feather (16 px), debug box (off), and CSF tuning to defaults."),
 	        .ui = ui_kind::button,
 	        .button_label = _C("button label", "Reset"),
 	        .on_click = [&config, &default_config] {
@@ -1100,6 +1114,7 @@ void settings_pyrowave(const settings_context & ctx)
 		        config.pyrowave_fovea_feather = default_config.pyrowave_fovea_feather;
 		        config.pyrowave_cpd_nyquist = default_config.pyrowave_cpd_nyquist;
 		        config.pyrowave_chroma_cpd_scale = default_config.pyrowave_chroma_cpd_scale;
+		        config.pyrowave_fovea_debug_box = default_config.pyrowave_fovea_debug_box;
 		        config.save(); },
 	        .enabled = [&ctx] { return not ctx.in_game; },
 	        .disabled_tooltip = disconnect_tip,
