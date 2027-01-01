@@ -180,10 +180,23 @@ final class VRStreamRenderer {
             pose.gazeRightV = 0.5
             pose.timestampNs = UInt64(max(0.0, presentationSecs * 1e9))
 
-            // Report exact Vision Pro asymmetric per-eye tangents + IPD so SteamVR renders 1:1 natively
+            // Report exact Vision Pro calibrated per-eye tangents (via computeProjection on visionOS 2.0+) + IPD
             if drawable.views.count >= 2 {
-                let lt = drawable.views[0].tangents
-                let rt = drawable.views[1].tangents
+                func extractTangents(_ viewIdx: Int) -> SIMD4<Float> {
+                    if #available(visionOS 2.0, *) {
+                        let p = drawable.computeProjection(viewIndex: viewIdx)
+                        if abs(p.columns.0.x) > 1e-4 && abs(p.columns.1.y) > 1e-4 {
+                            let tanR = (1.0 + p.columns.2.x) / p.columns.0.x
+                            let tanL = (1.0 - p.columns.2.x) / p.columns.0.x
+                            let tanT = (1.0 + p.columns.2.y) / p.columns.1.y
+                            let tanB = (1.0 - p.columns.2.y) / p.columns.1.y
+                            return SIMD4<Float>(abs(tanL), abs(tanR), abs(tanT), abs(tanB))
+                        }
+                    }
+                    return drawable.views[viewIdx].tangents
+                }
+                let lt = extractTangents(0)
+                let rt = extractTangents(1)
                 pose.leftTanL = lt.x
                 pose.leftTanR = lt.y
                 pose.leftTanT = lt.z
@@ -193,6 +206,16 @@ final class VRStreamRenderer {
                 pose.rightTanT = rt.z
                 pose.rightTanB = rt.w
                 pose.ipdMeters = abs(drawable.views[1].transform.columns.3.x - drawable.views[0].transform.columns.3.x)
+
+                // Place RAW 4:4:4 fovea at each eye's exact optical axis (straight ahead), not geometric 0.5
+                let lDenX = max(lt.x + lt.y, 1e-3)
+                let lDenY = max(lt.z + lt.w, 1e-3)
+                let rDenX = max(rt.x + rt.y, 1e-3)
+                let rDenY = max(rt.z + rt.w, 1e-3)
+                pose.gazeLeftU = lt.x / lDenX
+                pose.gazeLeftV = lt.z / lDenY
+                pose.gazeRightU = rt.x / rDenX
+                pose.gazeRightV = rt.z / rDenY
             }
             client.sendPose(pose)
         }
@@ -239,7 +262,16 @@ final class VRStreamRenderer {
             if renderTick == 1 {
                 let t = view.tangents
                 let ex = view.transform.columns.3.x
-                AVPLogger.shared.log("view[\(viewIdx)] tangents=(\(String(format: "%.3f,%.3f,%.3f,%.3f", t.x, t.y, t.z, t.w))) eyeX=\(String(format: "%.4f", ex))")
+                if #available(visionOS 2.0, *) {
+                    let p = drawable.computeProjection(viewIndex: viewIdx)
+                    let tanR = (1.0 + p.columns.2.x) / max(p.columns.0.x, 1e-4)
+                    let tanL = (1.0 - p.columns.2.x) / max(p.columns.0.x, 1e-4)
+                    let tanT = (1.0 + p.columns.2.y) / max(p.columns.1.y, 1e-4)
+                    let tanB = (1.0 - p.columns.2.y) / max(p.columns.1.y, 1e-4)
+                    AVPLogger.shared.log("view[\(viewIdx)] staticTan=(\(String(format: "%.3f,%.3f,%.3f,%.3f", t.x, t.y, t.z, t.w))) projTan=(\(String(format: "%.3f,%.3f,%.3f,%.3f", tanL, tanR, tanT, tanB))) eyeX=\(String(format: "%.4f", ex))")
+                } else {
+                    AVPLogger.shared.log("view[\(viewIdx)] tangents=(\(String(format: "%.3f,%.3f,%.3f,%.3f", t.x, t.y, t.z, t.w))) eyeX=\(String(format: "%.4f", ex))")
+                }
             }
             let rpDesc = MTLRenderPassDescriptor()
             rpDesc.colorAttachments[0].texture = colorTex

@@ -344,12 +344,20 @@ public:
 				return;
 			}
 		}
-		const float half_rad = (cfg_.fov_deg * 0.5f) * 3.14159265358979323846f / 180.0f;
-		const float tan_half = std::tan(half_rad);
-		*pfLeft = -tan_half;
-		*pfRight = tan_half;
-		*pfTop = -tan_half;
-		*pfBottom = tan_half;
+		// Default to Apple Vision Pro native asymmetric frustum tangents so SteamVR's
+		// startup-cached projection matches Vision Pro 1:1 even before client connects.
+		if (eEye == vr::Eye_Left)
+		{
+			*pfLeft = -1.73205f;
+			*pfRight = 1.00000f;
+		}
+		else
+		{
+			*pfLeft = -1.00000f;
+			*pfRight = 1.73205f;
+		}
+		*pfTop = -1.00000f;
+		*pfBottom = 1.19175f;
 	}
 
 	vr::DistortionCoordinates_t ComputeDistortion(vr::EVREye, float fU, float fV) override
@@ -444,19 +452,41 @@ public:
 				        (hp.eye_tangents[0][0] > 0.1f && hp.eye_tangents[1][0] > 0.1f);
 				const uint16_t frame_flags = has_native_fov ? 1u : 0u;
 
+				// Place fovea at the exact optical axis when client sends default (0.5, 0.5)
+				float gLU = hp.gaze_left[0], gLV = hp.gaze_left[1];
+				float gRU = hp.gaze_right[0], gRV = hp.gaze_right[1];
+				if (std::abs(gLU - 0.5f) < 1e-3f && std::abs(gLV - 0.5f) < 1e-3f)
+				{
+					const float lL = has_native_fov ? hp.eye_tangents[0][0] : 1.73205f;
+					const float lR = has_native_fov ? hp.eye_tangents[0][1] : 1.00000f;
+					const float lT = has_native_fov ? hp.eye_tangents[0][2] : 1.00000f;
+					const float lB = has_native_fov ? hp.eye_tangents[0][3] : 1.19175f;
+					gLU = lL / std::max(lL + lR, 0.1f);
+					gLV = lT / std::max(lT + lB, 0.1f);
+				}
+				if (std::abs(gRU - 0.5f) < 1e-3f && std::abs(gRV - 0.5f) < 1e-3f)
+				{
+					const float rL = has_native_fov ? hp.eye_tangents[1][0] : 1.00000f;
+					const float rR = has_native_fov ? hp.eye_tangents[1][1] : 1.73205f;
+					const float rT = has_native_fov ? hp.eye_tangents[1][2] : 1.00000f;
+					const float rB = has_native_fov ? hp.eye_tangents[1][3] : 1.19175f;
+					gRU = rL / std::max(rL + rR, 0.1f);
+					gRV = rT / std::max(rT + rB, 0.1f);
+				}
+
 				// Encode Left & Right eyes in parallel to cut Present() latency nearly in half
 				auto futR = std::async(std::launch::async, [&]() {
 					return enc_right_->encode_rgba(
 					        base + size_t(cfg_.eye_width) * 4,
 					        mapped.RowPitch,
 					        is_bgra,
-					        hp.gaze_right[0],
-					        hp.gaze_right[1],
+					        gRU,
+					        gRV,
 					        wire_right_,
 					        frame_flags);
 				});
 				bool okL = enc_left_->encode_rgba(
-				        base, mapped.RowPitch, is_bgra, hp.gaze_left[0], hp.gaze_left[1], wire_left_, frame_flags);
+				        base, mapped.RowPitch, is_bgra, gLU, gLV, wire_left_, frame_flags);
 				if (okL)
 					net_->send_frame(0, fid, wire_left_);
 				bool okR = futR.get();
