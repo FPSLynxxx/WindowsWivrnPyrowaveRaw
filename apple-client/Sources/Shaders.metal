@@ -138,12 +138,12 @@ fragment float4 compositeEyeFragment(
             }
 
             if ((u.frameFlags & 2u) != 0u) {
-                // Bit-exact uncompressed 24-bit RGB 4:4:4 fovea (zero chroma subsampling)
-                float3 frgb = foveaRGBA.sample(nearSampler, fuv).rgb;
+                // Uncompressed 24-bit RGB 4:4:4 fovea with smooth bilinear filtering (zero nearest-neighbor aliasing)
+                float3 frgb = foveaRGBA.sample(linSampler, fuv).rgb;
                 rgb = mix(rgb, frgb, alpha);
             } else {
-                // Bit-exact nearest luma sample inside RAW NV12 4:2:0 fovea core
-                float fy_val = foveaY.sample(nearSampler, fuv).r;
+                // Uncompressed RAW NV12 4:2:0 fovea with smooth bilinear filtering
+                float fy_val = foveaY.sample(linSampler, fuv).r;
                 float2 fcbcr = foveaUV.sample(linSampler, fuv).rg;
                 y  = mix(y,  fy_val,  alpha);
                 cb = mix(cb, fcbcr.x, alpha);

@@ -211,14 +211,17 @@ final class VRStreamRenderer {
                 pose.rightTanB = rt.w
                 pose.ipdMeters = abs(drawable.views[1].transform.columns.3.x - drawable.views[0].transform.columns.3.x)
 
-                // Place RAW 4:4:4 fovea at each eye's exact optical axis (straight ahead), not geometric 0.5
+                // Place RAW 4:4:4 fovea at each eye's optical axis with ~2.0 m stereo convergence
+                // (fuses cleanly on SteamVR Dashboard & cockpit instruments without per-eye box offset)
                 let lDenX = max(lt.x + lt.y, 1e-3)
                 let lDenY = max(lt.z + lt.w, 1e-3)
                 let rDenX = max(rt.x + rt.y, 1e-3)
                 let rDenY = max(rt.z + rt.w, 1e-3)
-                pose.gazeLeftU = lt.x / lDenX
+                let halfIpd = pose.ipdMeters * 0.5
+                let convTan = halfIpd / 2.0 // 2.0 m nominal focal distance
+                pose.gazeLeftU = (lt.x + convTan) / lDenX
                 pose.gazeLeftV = lt.z / lDenY
-                pose.gazeRightU = rt.x / rDenX
+                pose.gazeRightU = (rt.x - convTan) / rDenX
                 pose.gazeRightV = rt.z / rDenY
             }
             client.sendPose(pose)

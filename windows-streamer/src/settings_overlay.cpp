@@ -490,7 +490,7 @@ struct OverlayApp
 		std::snprintf(b_hz, sizeof(b_hz), "%.0f Hz", cfg.refresh_hz);
 
 		std::vector<RowSpec> rows = {
-		        {"Peripheral Bitrate", b_bit, (cfg.bitrate_mbps - 20.0f) / 380.0f, 10, 11, true},
+		        {"Peripheral Bitrate", b_bit, (cfg.bitrate_mbps - 20.0f) / 580.0f, 10, 11, true},
 		        {"RAW Fovea Size", b_fov_sz, cfg.fovea_raw_size / 768.0f, 12, 13, true},
 		        {"RAW Fovea Format", cfg.fovea_rgb444 ? "RGB 4:4:4 (24-bit)" : "NV12 4:2:0 (12-bit)", cfg.fovea_rgb444 ? 1.0f : 0.0f, 32, 33, true},
 		        {"RAW Fovea Debug Box", cfg.fovea_debug_box ? "ON (Highlight)" : "OFF", cfg.fovea_debug_box ? 1.0f : 0.0f, 34, 35, true},
@@ -568,7 +568,7 @@ struct OverlayApp
 		switch (id)
 		{
 			case 10: cfg.bitrate_mbps = std::max<uint32_t>(20, cfg.bitrate_mbps - 10); break;
-			case 11: cfg.bitrate_mbps = std::min<uint32_t>(400, cfg.bitrate_mbps + 10); break;
+			case 11: cfg.bitrate_mbps = std::min<uint32_t>(600, cfg.bitrate_mbps + 10); break;
 			case 12: cfg.fovea_raw_size = (cfg.fovea_raw_size >= 64) ? (cfg.fovea_raw_size - 64) : 0; break;
 			case 13: cfg.fovea_raw_size = std::min<uint16_t>(768, cfg.fovea_raw_size + 64); break;
 			case 14: cfg.fovea_feather = (cfg.fovea_feather >= 4) ? (cfg.fovea_feather - 4) : 0; break;
