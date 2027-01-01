@@ -1,0 +1,153 @@
+name: Build Windows & Steam Frame AIO Bundles
+
+on:
+  push:
+    branches: [master, main]
+    paths:
+      - 'windows-streamer/**'
+      - 'tools/**'
+      - 'common/**'
+      - 'server/**'
+      - 'client/**'
+      - 'external/pyrowave-vr/**'
+      - '.github/workflows/build-aio-releases.yml'
+  workflow_dispatch:
+
+jobs:
+  windows-streamer-aio:
+    name: Windows SteamVR Streamer AIO (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Vulkan SDK
+        uses: humbletim/setup-vulkan-sdk@v1.2.0
+        with:
+          vulkan-query-version: latest
+          vulkan-components: Vulkan-Headers,Vulkan-Loader,shaderc
+
+      - name: Configure & Build Windows SteamVR Streamer
+        shell: cmd
+        run: |
+          call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvars64.bat"
+          cmake -S windows-streamer -B windows-streamer/build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build windows-streamer/build --parallel
+
+      - name: Package Windows AIO Zip
+        shell: pwsh
+        run: |
+          $stage = "dist-win-aio"
+          New-Item -ItemType Directory -Force -Path "$stage\driver\bin\win64" | Out-Null
+          Copy-Item -Recurse -Force "windows-streamer\driver\*" "$stage\driver\"
+          Copy-Item -Force "windows-streamer\build\driver_wivrn_pyrowave.dll" "$stage\driver\bin\win64\"
+          Copy-Item -Force "windows-streamer\build\wivrn_pyrowave_settings.exe" "$stage\driver\bin\win64\"
+          if (Test-Path "windows-streamer\build\libpyrowave-shared-1.dll") {
+            Copy-Item -Force "windows-streamer\build\libpyrowave-shared-1.dll" "$stage\driver\bin\win64\"
+          }
+          if (Test-Path "windows-streamer\build\pyrowave_streamer_test.exe") {
+            Copy-Item -Force "windows-streamer\build\pyrowave_streamer_test.exe" "$stage\"
+          }
+          Copy-Item -Force "windows-streamer\pyrowave_aio.ps1" "$stage\"
+          Copy-Item -Force "windows-streamer\PyroWave-AIO.bat" "$stage\"
+          Compress-Archive -Path "$stage\*" -DestinationPath "WiVRn-PyroWave-Windows-AIO.zip" -Force
+
+      - name: Upload Windows AIO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiVRn-PyroWave-Windows-AIO
+          path: WiVRn-PyroWave-Windows-AIO.zip
+
+  linux-server-aio:
+    name: Linux Server AIO (x86_64)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libvulkan-dev glslang-tools spirv-tools \
+            libx264-dev libavcodec-dev libavutil-dev libbsd-dev \
+            libavahi-client-dev libavahi-glib-dev libeigen3-dev \
+            nlohmann-json3-dev librsvg2-dev libdrm-dev libglib2.0-dev-bin \
+            libpipewire-0.3-dev libcli11-dev libnotify-dev libarchive-dev \
+            libudev-dev libsystemd-dev libboost-all-dev libwayland-dev libxrandr-dev
+
+      - name: Configure & Build Linux Server (PyroWave)
+        run: |
+          cmake -B build-server -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWIVRN_BUILD_SERVER=ON \
+            -DWIVRN_BUILD_CLIENT=OFF \
+            -DWIVRN_BUILD_DASHBOARD=OFF \
+            -DWIVRN_USE_PYROWAVE=ON \
+            -DWIVRN_USE_SYSTEM_OPENXR=OFF
+          cmake --build build-server --parallel
+
+      - name: Package Linux Server AIO Tarball
+        run: |
+          mkdir -p dist-linux-server/bin dist-linux-server/lib
+          cp build-server/server/wivrn-server dist-linux-server/bin/
+          [ -f build-server/server/wivrn-ctl ] && cp build-server/server/wivrn-ctl dist-linux-server/bin/ || true
+          find build-server -name "libpyrowave-shared*.so*" -exec cp -av {} dist-linux-server/lib/ \;
+          cp tools/steamframe-aio.sh dist-linux-server/
+          chmod +x dist-linux-server/steamframe-aio.sh
+          tar -czf WiVRn-PyroWave-Linux-x86_64-Server-AIO.tar.gz -C dist-linux-server .
+
+      - name: Upload Linux Server AIO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiVRn-PyroWave-Linux-x86_64-Server-AIO
+          path: WiVRn-PyroWave-Linux-x86_64-Server-AIO.tar.gz
+
+  steamframe-arm64-client-aio:
+    name: Steam Frame Client AIO (Linux ARM64)
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Install Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            cmake ninja-build pkg-config ccache \
+            libvulkan-dev glslang-tools spirv-tools \
+            libharfbuzz-dev libfreetype-dev libavcodec-dev libavutil-dev \
+            libswscale-dev librsvg2-bin gettext libcurl4-openssl-dev \
+            libfontconfig-dev libpipewire-0.3-dev libwayland-dev libxrandr-dev \
+            nlohmann-json3-dev libglm-dev libcli11-dev libboost-locale-dev
+
+      - name: Configure & Build Steam Frame ARM64 Client (PyroWave)
+        run: |
+          cmake -B build-client -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWIVRN_BUILD_SERVER=OFF \
+            -DWIVRN_BUILD_CLIENT=ON \
+            -DWIVRN_BUILD_DASHBOARD=OFF \
+            -DWIVRN_USE_PYROWAVE=ON \
+            -DWIVRN_USE_SYSTEM_OPENXR=OFF \
+            -DWIVRN_USE_SYSTEM_BOOST=OFF
+          cmake --build build-client --parallel
+
+      - name: Package Steam Frame ARM64 AIO Tarball
+        run: |
+          mkdir -p dist-steamframe-arm64/bin dist-steamframe-arm64/lib
+          find build-client/client -maxdepth 2 -type f -executable -name "wivrn*" -exec cp -av {} dist-steamframe-arm64/bin/ \;
+          find build-client -name "libpyrowave-shared*.so*" -exec cp -av {} dist-steamframe-arm64/lib/ \;
+          cp tools/steamframe-aio.sh dist-steamframe-arm64/
+          chmod +x dist-steamframe-arm64/steamframe-aio.sh
+          tar -czf WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz -C dist-steamframe-arm64 .
+
+      - name: Upload Steam Frame ARM64 AIO Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: WiVRn-PyroWave-SteamFrame-ARM64-AIO
+          path: WiVRn-PyroWave-SteamFrame-ARM64-AIO.tar.gz

@@ -1,0 +1,313 @@
+﻿<#
+.SYNOPSIS
+    WiVRn PyroWave VR — Windows SteamVR AIO Installer, Uninstaller & Config Tool
+.DESCRIPTION
+    All-in-one interactive & CLI utility to install, uninstall, configure, and inspect
+    the Windows SteamVR PyroWave + RAW 4:4:4 Fovea driver and Settings/Perf HUD overlay.
+.EXAMPLE
+    .\pyrowave_aio.ps1                  # Interactive menu
+    .\pyrowave_aio.ps1 install          # Install driver, overlay manifest, firewall & config
+    .\pyrowave_aio.ps1 uninstall        # Cleanly unregister driver, manifest & firewall
+    .\pyrowave_aio.ps1 status           # Show registration, ports, processes & logs
+    .\pyrowave_aio.ps1 config -Resolution 3520x2816 -Bitrate 250 -FoveaSize 256 -Rgb444 $true -Warp $true
+    .\pyrowave_aio.ps1 gui              # Launch the desktop + VR settings GUI
+#>
+param(
+    [Parameter(Position = 0)]
+    [ValidateSet("menu", "install", "uninstall", "config", "status", "gui", "restart")]
+    [string]$Action = "menu",
+
+    [string]$Resolution = "",
+    [int]$Bitrate = -1,
+    [int]$FoveaSize = -1,
+    [int]$Feather = -1,
+    [Nullable[bool]]$Rgb444 = $null,
+    [Nullable[bool]]$Warp = $null,
+    [Nullable[bool]]$DebugBox = $null,
+    [Nullable[bool]]$PerfOverlay = $null,
+    [Nullable[bool]]$TcpOnly = $null,
+    [switch]$PurgeConfig
+)
+
+$ErrorActionPreference = "Stop"
+
+$ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
+$DriverDir = Join-Path $ScriptDir "driver"
+$BinDir = Join-Path $DriverDir "bin\win64"
+$OverlayExe = Join-Path $BinDir "wivrn_pyrowave_settings.exe"
+$OverlayManifest = Join-Path $BinDir "wivrn_pyrowave_settings.vrmanifest"
+$AppDataDir = Join-Path $env:APPDATA "WiVRnPyroWave"
+$ConfigPath = Join-Path $AppDataDir "config.json"
+
+function Find-SteamVRDir {
+    $candidates = @(
+        "C:\Program Files (x86)\Steam\steamapps\common\SteamVR",
+        "C:\Program Files\Steam\steamapps\common\SteamVR",
+        "D:\SteamLibrary\steamapps\common\SteamVR",
+        "E:\SteamLibrary\steamapps\common\SteamVR"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path (Join-Path $c "bin\win64\vrpathreg.exe")) { return $c }
+    }
+    return $null
+}
+
+function Find-SteamConfigDir {
+    $candidates = @(
+        "C:\Program Files (x86)\Steam\config",
+        "C:\Program Files\Steam\config"
+    )
+    foreach ($c in $candidates) {
+        if (Test-Path $c) { return $c }
+    }
+    return $null
+}
+
+function Stop-SteamVRProcesses {
+    Get-Process -Name "wivrn_pyrowave_settings","vrmonitor","vrserver","vrcompositor" -ErrorAction SilentlyContinue |
+        Stop-Process -Force -ErrorAction SilentlyContinue
+    Start-Sleep -Seconds 2
+}
+
+function Ensure-DefaultConfig {
+    New-Item -ItemType Directory -Force -Path $AppDataDir | Out-Null
+    if (-not (Test-Path $ConfigPath)) {
+        $def = [ordered]@{
+            port = 9757
+            eye_width = 3520
+            eye_height = 2816
+            refresh_hz = 90.0
+            bitrate_mbps = 150
+            fovea_raw_size = 256
+            fovea_feather = 16
+            cpd_nyquist = 22.0
+            chroma_cpd_scale = 1.25
+            ipd_mm = 63.0
+            fov_deg = 110.0
+            universe_id = 30
+            tcp_only = $false
+            perf_overlay = $true
+            fovea_rgb444 = $true
+            fovea_debug_box = $false
+            fovea_warp = $true
+        }
+        $def | ConvertTo-Json -Depth 4 | Set-Content -Path $ConfigPath -Encoding UTF8
+    }
+}
+
+function Invoke-Install {
+    Write-Host "=== Installing WiVRn PyroWave SteamVR Driver & Overlay ===" -ForegroundColor Cyan
+
+    $steamVR = Find-SteamVRDir
+    if (-not $steamVR) {
+        Write-Host "ERROR: SteamVR not found. Install SteamVR first." -ForegroundColor Red
+        exit 1
+    }
+    $vrpathreg = Join-Path $steamVR "bin\win64\vrpathreg.exe"
+
+    # Copy freshly built binaries if running inside source checkout
+    $buildCandidates = @(
+        (Join-Path $ScriptDir "build\Release"),
+        (Join-Path $ScriptDir "build")
+    )
+    foreach ($bd in $buildCandidates) {
+        if (Test-Path (Join-Path $bd "driver_wivrn_pyrowave.dll")) {
+            New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
+            Copy-Item -Force (Join-Path $bd "driver_wivrn_pyrowave.dll") $BinDir
+            if (Test-Path (Join-Path $bd "wivrn_pyrowave_settings.exe")) {
+                Copy-Item -Force (Join-Path $bd "wivrn_pyrowave_settings.exe") $BinDir
+            }
+            if (Test-Path (Join-Path $bd "libpyrowave-shared-1.dll")) {
+                Copy-Item -Force (Join-Path $bd "libpyrowave-shared-1.dll") $BinDir
+            }
+            break
+        }
+    }
+
+    if (-not (Test-Path (Join-Path $BinDir "driver_wivrn_pyrowave.dll"))) {
+        Write-Host "ERROR: driver_wivrn_pyrowave.dll not found in $BinDir" -ForegroundColor Red
+        exit 1
+    }
+
+    # 1. Register SteamVR driver
+    & $vrpathreg adddriver $DriverDir
+    if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: vrpathreg returned $LASTEXITCODE" -ForegroundColor Yellow }
+
+    # 2. Register dashboard overlay manifest in SteamVR appconfig.json
+    $steamCfg = Find-SteamConfigDir
+    if ($steamCfg -and (Test-Path $OverlayManifest)) {
+        $appCfgPath = Join-Path $steamCfg "appconfig.json"
+        if (Test-Path $appCfgPath) {
+            $appCfg = Get-Content $appCfgPath -Raw | ConvertFrom-Json
+            $paths = @($appCfg.manifest_paths)
+            if ($paths -notcontains $OverlayManifest) {
+                $paths += $OverlayManifest
+                $appCfg.manifest_paths = $paths
+                $appCfg | ConvertTo-Json -Depth 6 | Set-Content -Path $appCfgPath -Encoding UTF8
+                Write-Host "Registered overlay manifest: $OverlayManifest" -ForegroundColor Green
+            }
+        }
+    }
+
+    # 3. Ensure default config
+    Ensure-DefaultConfig
+
+    # 4. Add Windows Firewall rules for TCP/UDP 9757 (best-effort if elevated)
+    try {
+        if (-not (Get-NetFirewallRule -DisplayName "WiVRn PyroWave TCP 9757" -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -DisplayName "WiVRn PyroWave TCP 9757" -Direction Inbound -Protocol TCP -LocalPort 9757 -Action Allow -Profile Private | Out-Null
+        }
+        if (-not (Get-NetFirewallRule -DisplayName "WiVRn PyroWave UDP 9757" -ErrorAction SilentlyContinue)) {
+            New-NetFirewallRule -DisplayName "WiVRn PyroWave UDP 9757" -Direction Inbound -Protocol UDP -LocalPort 9757 -Action Allow -Profile Private | Out-Null
+        }
+        Write-Host "Firewall rules verified for TCP/UDP 9757 (Private)." -ForegroundColor Green
+    } catch {
+        Write-Host "Note: Run as Administrator once if Windows Firewall blocks port 9757." -ForegroundColor Yellow
+    }
+
+    Write-Host "Install complete! Run '.\pyrowave_aio.ps1 restart' to launch SteamVR + Settings GUI." -ForegroundColor Green
+}
+
+function Invoke-Uninstall {
+    Write-Host "=== Uninstalling WiVRn PyroWave SteamVR Driver & Overlay ===" -ForegroundColor Yellow
+    Stop-SteamVRProcesses
+
+    $steamVR = Find-SteamVRDir
+    if ($steamVR) {
+        $vrpathreg = Join-Path $steamVR "bin\win64\vrpathreg.exe"
+        & $vrpathreg removedriver $DriverDir | Out-Null
+        Write-Host "Unregistered SteamVR driver: $DriverDir" -ForegroundColor Green
+    }
+
+    $steamCfg = Find-SteamConfigDir
+    if ($steamCfg) {
+        $appCfgPath = Join-Path $steamCfg "appconfig.json"
+        if (Test-Path $appCfgPath) {
+            $appCfg = Get-Content $appCfgPath -Raw | ConvertFrom-Json
+            $filtered = @($appCfg.manifest_paths | Where-Object { $_ -ne $OverlayManifest })
+            $appCfg.manifest_paths = $filtered
+            $appCfg | ConvertTo-Json -Depth 6 | Set-Content -Path $appCfgPath -Encoding UTF8
+            Write-Host "Removed overlay manifest from appconfig.json." -ForegroundColor Green
+        }
+    }
+
+    try {
+        Remove-NetFirewallRule -DisplayName "WiVRn PyroWave TCP 9757" -ErrorAction SilentlyContinue
+        Remove-NetFirewallRule -DisplayName "WiVRn PyroWave UDP 9757" -ErrorAction SilentlyContinue
+        Write-Host "Removed Windows Firewall rules." -ForegroundColor Green
+    } catch {}
+
+    if ($PurgeConfig -and (Test-Path $AppDataDir)) {
+        Remove-Item -Recurse -Force $AppDataDir
+        Write-Host "Purged $AppDataDir" -ForegroundColor Green
+    } else {
+        Write-Host "Kept config/logs at $AppDataDir (pass -PurgeConfig to remove)." -ForegroundColor Gray
+    }
+    Write-Host "Uninstall complete." -ForegroundColor Green
+}
+
+function Invoke-Config {
+    Ensure-DefaultConfig
+    $cfg = Get-Content $ConfigPath -Raw | ConvertFrom-Json
+
+    $changed = $false
+    if ($Resolution -match '^(\d+)x(\d+)$') {
+        $cfg | Add-Member -NotePropertyName "eye_width" -NotePropertyValue ([int]$Matches[1]) -Force
+        $cfg | Add-Member -NotePropertyName "eye_height" -NotePropertyValue ([int]$Matches[2]) -Force
+        $changed = $true
+    }
+    if ($Bitrate -ge 20) { $cfg | Add-Member -NotePropertyName "bitrate_mbps" -NotePropertyValue $Bitrate -Force; $changed = $true }
+    if ($FoveaSize -ge 0) { $cfg | Add-Member -NotePropertyName "fovea_raw_size" -NotePropertyValue $FoveaSize -Force; $changed = $true }
+    if ($Feather -ge 0) { $cfg | Add-Member -NotePropertyName "fovea_feather" -NotePropertyValue $Feather -Force; $changed = $true }
+    if ($null -ne $Rgb444) { $cfg | Add-Member -NotePropertyName "fovea_rgb444" -NotePropertyValue ([bool]$Rgb444) -Force; $changed = $true }
+    if ($null -ne $Warp) { $cfg | Add-Member -NotePropertyName "fovea_warp" -NotePropertyValue ([bool]$Warp) -Force; $changed = $true }
+    if ($null -ne $DebugBox) { $cfg | Add-Member -NotePropertyName "fovea_debug_box" -NotePropertyValue ([bool]$DebugBox) -Force; $changed = $true }
+    if ($null -ne $PerfOverlay) { $cfg | Add-Member -NotePropertyName "perf_overlay" -NotePropertyValue ([bool]$PerfOverlay) -Force; $changed = $true }
+    if ($null -ne $TcpOnly) { $cfg | Add-Member -NotePropertyName "tcp_only" -NotePropertyValue ([bool]$TcpOnly) -Force; $changed = $true }
+
+    if ($changed) {
+        $cfg | ConvertTo-Json -Depth 4 | Set-Content -Path $ConfigPath -Encoding UTF8
+        # Sync to default.vrsettings so SteamVR picks up resolution changes cleanly
+        $defVr = Join-Path $DriverDir "resources\settings\default.vrsettings"
+        if (Test-Path $defVr) {
+            $vrObj = [ordered]@{ driver_wivrn_pyrowave = $cfg }
+            $vrObj | ConvertTo-Json -Depth 6 | Set-Content -Path $defVr -Encoding UTF8
+        }
+        Write-Host "Updated configuration saved to $ConfigPath" -ForegroundColor Green
+    }
+
+    Write-Host "=== Current PyroWave Configuration ===" -ForegroundColor Cyan
+    Get-Content $ConfigPath
+}
+
+function Invoke-Status {
+    Write-Host "=== WiVRn PyroWave Status ===" -ForegroundColor Cyan
+    $steamVR = Find-SteamVRDir
+    if ($steamVR) {
+        & (Join-Path $steamVR "bin\win64\vrpathreg.exe") show
+    }
+    Write-Host "`n--- Running Processes ---" -ForegroundColor Cyan
+    Get-Process -Name "vrserver","vrmonitor","vrcompositor","wivrn_pyrowave_settings" -ErrorAction SilentlyContinue |
+        Select-Object Name, Id, MainWindowTitle | Format-Table -AutoSize
+    Write-Host "--- Port 9757 Listeners ---" -ForegroundColor Cyan
+    Get-NetTCPConnection -LocalPort 9757 -ErrorAction SilentlyContinue | Select-Object LocalAddress, LocalPort, State, OwningProcess | Format-Table -AutoSize
+    $logPath = Join-Path $AppDataDir "driver.log"
+    if (Test-Path $logPath) {
+        Write-Host "--- Recent driver.log ---" -ForegroundColor Cyan
+        Get-Content $logPath -Tail 8
+    }
+}
+
+function Invoke-Restart {
+    Stop-SteamVRProcesses
+    $steamVR = Find-SteamVRDir
+    if ($steamVR) {
+        Start-Process -FilePath (Join-Path $steamVR "bin\win64\vrstartup.exe")
+        Start-Sleep -Seconds 5
+    }
+    if (Test-Path $OverlayExe) {
+        Start-Process -FilePath $OverlayExe
+    }
+    Write-Host "SteamVR and PyroWave Settings GUI launched." -ForegroundColor Green
+}
+
+function Show-Menu {
+    while ($true) {
+        Write-Host ""
+        Write-Host "==============================================" -ForegroundColor Cyan
+        Write-Host "   WiVRn PyroWave VR — Windows AIO Manager" -ForegroundColor Cyan
+        Write-Host "==============================================" -ForegroundColor Cyan
+        Write-Host "  1) Install Driver + Overlay + Firewall"
+        Write-Host "  2) Uninstall Driver + Overlay + Firewall"
+        Write-Host "  3) Open Desktop / VR Settings GUI"
+        Write-Host "  4) View Current Config"
+        Write-Host "  5) Quick Preset: Vision Pro 3520x2816 (256px RGB 4:4:4 + FFR)"
+        Write-Host "  6) Quick Preset: Vision Pro 4224x3392 (Ultra PPD + FFR)"
+        Write-Host "  7) Restart SteamVR + Settings Overlay"
+        Write-Host "  8) Status & Diagnostics"
+        Write-Host "  0) Exit"
+        $choice = Read-Host "`nSelect option"
+        switch ($choice) {
+            "1" { Invoke-Install }
+            "2" { Invoke-Uninstall }
+            "3" { if (Test-Path $OverlayExe) { Start-Process -FilePath $OverlayExe } else { Write-Host "Not installed yet." -ForegroundColor Yellow } }
+            "4" { Invoke-Config }
+            "5" { $script:Resolution = "3520x2816"; $script:Bitrate = 250; $script:FoveaSize = 256; $script:Rgb444 = $true; $script:Warp = $true; Invoke-Config }
+            "6" { $script:Resolution = "4224x3392"; $script:Bitrate = 300; $script:FoveaSize = 256; $script:Rgb444 = $true; $script:Warp = $true; Invoke-Config }
+            "7" { Invoke-Restart }
+            "8" { Invoke-Status }
+            "0" { return }
+            default { Write-Host "Invalid choice." -ForegroundColor Yellow }
+        }
+    }
+}
+
+switch ($Action) {
+    "install"   { Invoke-Install }
+    "uninstall" { Invoke-Uninstall }
+    "config"    { Invoke-Config }
+    "status"    { Invoke-Status }
+    "restart"   { Invoke-Restart }
+    "gui"       { if (Test-Path $OverlayExe) { Start-Process -FilePath $OverlayExe } else { Write-Host "Overlay not found at $OverlayExe" -ForegroundColor Red } }
+    "menu"      { Show-Menu }
+}
