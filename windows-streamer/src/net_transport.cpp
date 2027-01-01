@@ -323,6 +323,21 @@ float NetTransport::congestion_scale() const
 	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->congestion_scale() : 1.0f;
 }
 
+float NetTransport::live_refresh_hz() const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->live_refresh_hz() : 0.0f;
+}
+
+bool NetTransport::user_present() const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->user_present() : true;
+}
+
+BatteryState NetTransport::battery(int idx) const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->battery(idx) : BatteryState{};
+}
+
 void NetTransport::send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude)
 {
 	if (connected_.load() && is_wivrn_client_.load() && wivrn_)

@@ -147,6 +147,7 @@ public:
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_IsOnDesktop_Bool, false);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_DisplayDebugMode_Bool, false);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_ContainsProximitySensor_Bool, true);
+		vr::VRProperties()->SetBoolProperty(props, vr::Prop_DeviceProvidesBatteryStatus_Bool, true);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_HasDisplayComponent_Bool, true);
 		vr::VRDriverInput()->CreateBooleanComponent(props, "/proximity", &proximity_handle_);
 		vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
@@ -346,7 +347,7 @@ public:
 		{
 			vr::VRServerDriverHost()->TrackedDevicePoseUpdated(object_id_, GetPose(), sizeof(vr::DriverPose_t));
 			if (proximity_handle_ != vr::k_ulInvalidInputComponentHandle)
-				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
+				vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, net_ ? net_->user_present() : true, 0.0);
 
 			// Auto-switch per-headset profile when a stock WiVRn client (Steam Frame) connects/disconnects
 			const bool wivrn_mode = (net_ && net_->is_wivrn_client());
@@ -460,9 +461,9 @@ public:
 					// Sync preset <-> sliders bidirectionally so sliders always reflect live values
 					if (preset_changed && cfg_.quality_preset != 3)
 					{
-						if (cfg_.quality_preset == 0) { cfg_.bitrate_mbps = 120; cfg_.fovea_raw_size = 192; }
-						else if (cfg_.quality_preset == 1) { cfg_.bitrate_mbps = 180; cfg_.fovea_raw_size = 256; }
-						else if (cfg_.quality_preset == 2) { cfg_.bitrate_mbps = 300; cfg_.fovea_raw_size = 320; }
+						if (cfg_.quality_preset == 0) { cfg_.bitrate_mbps = 100; cfg_.fovea_raw_size = 128; }
+						else if (cfg_.quality_preset == 1) { cfg_.bitrate_mbps = 120; cfg_.fovea_raw_size = 192; }
+						else if (cfg_.quality_preset == 2) { cfg_.bitrate_mbps = 220; cfg_.fovea_raw_size = 256; }
 						if (auto * s = vr::VRSettings())
 						{
 							s->SetInt32(wivrn_win::kVrSettingsSection, "bitrate_mbps", static_cast<int32_t>(cfg_.bitrate_mbps));
@@ -517,18 +518,56 @@ public:
 				cfg_.fovea_debug_box = next.fovea_debug_box;
 			}
 
-			// Sync native Vision Pro IPD + forward live eye gaze to VRCFT OSC bridge when connected
+			// Auto-sync live Headset IPD, Asymmetric FOV, Refresh Rate (Hz), Battery, and Eye Gaze
 			if (net_ && net_->is_connected())
 			{
 				const auto hp = net_->latest_pose();
+				auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
 				if (vrcft_ && cfg_.vrcft_passthrough)
 					vrcft_->emit_eye_gaze(hp.gaze_left[0], hp.gaze_left[1], hp.gaze_right[0], hp.gaze_right[1]);
 				if (hp.ipd_meters > 0.045f && hp.ipd_meters < 0.085f && std::abs(hp.ipd_meters - last_client_ipd_) > 0.0005f)
 				{
 					last_client_ipd_ = hp.ipd_meters;
-					auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
 					vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, hp.ipd_meters);
-					drv_log("NativeClientIPD: " + std::to_string(hp.ipd_meters * 1000.0f) + " mm");
+					drv_log("AutoSync IPD: " + std::to_string(hp.ipd_meters * 1000.0f) + " mm");
+				}
+				// Auto-sync exact per-eye asymmetric FOV tangents into SteamVR projection
+				if (hp.eye_tangents[0][0] > 0.1f && hp.eye_tangents[1][0] > 0.1f)
+				{
+					bool fov_changed = false;
+					for (int e = 0; e < 2; ++e)
+						for (int k = 0; k < 4; ++k)
+							if (std::abs(hp.eye_tangents[e][k] - last_fov_tangents_[e][k]) > 0.002f)
+								fov_changed = true;
+					if (fov_changed)
+					{
+						std::memcpy(last_fov_tangents_, hp.eye_tangents, sizeof(last_fov_tangents_));
+						vr::HmdRect2_t left_proj{{-hp.eye_tangents[0][0], -hp.eye_tangents[0][3]}, {hp.eye_tangents[0][1], hp.eye_tangents[0][2]}};
+						vr::HmdRect2_t right_proj{{-hp.eye_tangents[1][0], -hp.eye_tangents[1][3]}, {hp.eye_tangents[1][1], hp.eye_tangents[1][2]}};
+						vr::VRServerDriverHost()->SetDisplayProjectionRaw(object_id_, left_proj, right_proj);
+						drv_log("AutoSync FOV: L=[" + std::to_string(hp.eye_tangents[0][0]) + "," + std::to_string(hp.eye_tangents[0][1]) +
+						        "," + std::to_string(hp.eye_tangents[0][2]) + "," + std::to_string(hp.eye_tangents[0][3]) + "]");
+					}
+				}
+				// Auto-sync Refresh Rate (Hz) from headset
+				const float live_hz = net_->live_refresh_hz();
+				if (live_hz > 30.0f && live_hz <= 240.0f && std::abs(live_hz - cfg_.refresh_hz) > 0.5f)
+				{
+					cfg_.refresh_hz = live_hz;
+					vr::VRProperties()->SetFloatProperty(props, vr::Prop_DisplayFrequency_Float, live_hz);
+					if (auto * s = vr::VRSettings())
+						s->SetFloat(wivrn_win::kVrSettingsSection, "refresh_hz", live_hz);
+					apply_effective_encoder_params(last_wivrn_mode_);
+					drv_log("AutoSync RefreshRate: " + std::to_string(live_hz) + " Hz");
+				}
+				// Auto-sync HMD battery percentage & charging indicator
+				const auto bat = net_->battery(0);
+				if (bat.valid && (std::abs(bat.charge - last_hmd_bat_) > 0.01f || bat.charging != last_hmd_charging_))
+				{
+					last_hmd_bat_ = bat.charge;
+					last_hmd_charging_ = bat.charging;
+					vr::VRProperties()->SetFloatProperty(props, vr::Prop_DeviceBatteryPercentage_Float, bat.charge);
+					vr::VRProperties()->SetBoolProperty(props, vr::Prop_DeviceIsCharging_Bool, bat.charging);
 				}
 			}
 		}
@@ -896,6 +935,9 @@ private:
 	float last_raw_mbps_ = 0.0f;
 	float last_periph_mbps_ = 0.0f;
 	float last_client_ipd_ = 0.0f;
+	float last_fov_tangents_[2][4] = {};
+	float last_hmd_bat_ = -1.0f;
+	bool last_hmd_charging_ = false;
 	bool last_wivrn_mode_ = false;
 	uint16_t eff_fovea_size_ = 256;
 	bool eff_rgb444_ = true;
@@ -924,6 +966,7 @@ public:
 		vr::VRProperties()->SetInt32Property(props, vr::Prop_ControllerRoleHint_Int32,
 		                                     is_left ? vr::TrackedControllerRole_LeftHand : vr::TrackedControllerRole_RightHand);
 		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, universe_id_);
+		vr::VRProperties()->SetBoolProperty(props, vr::Prop_DeviceProvidesBatteryStatus_Bool, true);
 
 		auto * di = vr::VRDriverInput();
 		di->CreateScalarComponent(props, "/input/trigger/value", &h_trigger_val_, vr::VRScalarType_Absolute, vr::VRScalarUnits_NormalizedOneSided);
@@ -1037,6 +1080,20 @@ public:
 			di->UpdateSkeletonComponent(h_skeleton_, vr::VRSkeletalMotionRange_WithController, skel_bones_, 31);
 			di->UpdateSkeletonComponent(h_skeleton_, vr::VRSkeletalMotionRange_WithoutController, skel_bones_, 31);
 		}
+
+		// Auto-sync controller battery percentage & charging status
+		if (net_)
+		{
+			const auto bat = net_->battery(hand_ == 0 ? 1 : 2);
+			if (bat.valid && (std::abs(bat.charge - last_bat_) > 0.01f || bat.charging != last_charging_))
+			{
+				last_bat_ = bat.charge;
+				last_charging_ = bat.charging;
+				auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
+				vr::VRProperties()->SetFloatProperty(props, vr::Prop_DeviceBatteryPercentage_Float, bat.charge);
+				vr::VRProperties()->SetBoolProperty(props, vr::Prop_DeviceIsCharging_Bool, bat.charging);
+			}
+		}
 	}
 
 	vr::VRInputComponentHandle_t haptic_handle() const { return h_haptic_; }
@@ -1093,6 +1150,8 @@ private:
 	vr::VRInputComponentHandle_t h_haptic_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRInputComponentHandle_t h_skeleton_ = vr::k_ulInvalidInputComponentHandle;
 	vr::VRBoneTransform_t skel_bones_[31]{};
+	float last_bat_ = -1.0f;
+	bool last_charging_ = false;
 };
 
 class PyroWaveServerProvider final : public vr::IServerTrackedDeviceProvider

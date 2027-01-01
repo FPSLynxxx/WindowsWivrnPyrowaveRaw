@@ -45,6 +45,13 @@ struct ControllerState
 	bool btn_system = false;
 };
 
+struct BatteryState
+{
+	bool valid = false;
+	float charge = 1.0f; // [0..1]
+	bool charging = false;
+};
+
 struct WiVRnClientInfo
 {
 	uint32_t eye_width = 0;
@@ -119,6 +126,11 @@ public:
 	/// Live WiVRn network RTT (ms) and dynamic Wi-Fi congestion multiplier [0.45..1.0].
 	float rtt_ms() const;
 	float congestion_scale() const;
+
+	/// Live auto-synced headset telemetry (refresh rate, proximity, HMD/L/R battery).
+	float live_refresh_hz() const;
+	bool user_present() const;
+	BatteryState battery(int idx) const; // 0=HMD, 1=Left, 2=Right
 
 	/// Returns human-readable peer IPv4 string (e.g. "192.168.1.142") when connected.
 	std::string peer_ip_string() const;

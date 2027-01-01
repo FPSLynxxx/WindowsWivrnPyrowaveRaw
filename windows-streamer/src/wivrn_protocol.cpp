@@ -369,9 +369,33 @@ bool WiVRnProtocolSession::handshake(
 
 	out_info.eye_width = info.stream_eye_width ? info.stream_eye_width : info.render_eye_width;
 	out_info.eye_height = info.stream_eye_height ? info.stream_eye_height : info.render_eye_height;
-	out_info.refresh_hz = (!info.available_refresh_rates.empty() && info.available_refresh_rates.front() > 30.0f)
-	                              ? info.available_refresh_rates.front()
-	                              : refresh_hz;
+	float chosen_hz = refresh_hz;
+	if (info.settings.preferred_refresh_rate > 30.0f && info.settings.preferred_refresh_rate <= 240.0f)
+	{
+		chosen_hz = info.settings.preferred_refresh_rate;
+	}
+	else if (!info.available_refresh_rates.empty())
+	{
+		float best = 0.0f;
+		float best_diff = 1e9f;
+		for (float r: info.available_refresh_rates)
+		{
+			if (r > 30.0f && r <= 240.0f)
+			{
+				const float d = std::abs(r - refresh_hz);
+				if (d < best_diff)
+				{
+					best_diff = d;
+					best = r;
+				}
+			}
+		}
+		if (best > 30.0f)
+			chosen_hz = best;
+	}
+	out_info.refresh_hz = chosen_hz;
+	live_refresh_hz_.store(chosen_hz);
+	user_present_.store(true);
 	out_info.fovea_raw_size = info.pyrowave.fovea_raw_size;
 	out_info.fovea_feather = info.pyrowave.fovea_feather;
 	out_info.cpd_nyquist = info.pyrowave.cpd_nyquist;
@@ -600,6 +624,32 @@ void WiVRnProtocolSession::run_receive_loop(
 			for (int c = 0; c < 2; ++c)
 				if (dirty[c] && on_controller)
 					on_controller(c, ctrl_[c]);
+		}
+		else if (std::holds_alternative<wivrn::from_headset::refresh_rate_changed>(pkt))
+		{
+			const auto & rr = std::get<wivrn::from_headset::refresh_rate_changed>(pkt);
+			if (rr.to > 30.0f && rr.to <= 240.0f)
+				live_refresh_hz_.store(rr.to);
+		}
+		else if (std::holds_alternative<wivrn::from_headset::user_presence_changed>(pkt))
+		{
+			const auto & up = std::get<wivrn::from_headset::user_presence_changed>(pkt);
+			user_present_.store(up.present);
+		}
+		else if (std::holds_alternative<wivrn::from_headset::battery>(pkt))
+		{
+			const auto & b = std::get<wivrn::from_headset::battery>(pkt);
+			int idx = -1;
+			if (b.device == wivrn::device_id::HEAD) idx = 0;
+			else if (b.device == wivrn::device_id::LEFT_CONTROLLER) idx = 1;
+			else if (b.device == wivrn::device_id::RIGHT_CONTROLLER) idx = 2;
+			if (idx >= 0 && b.charge.has_value())
+			{
+				std::lock_guard<std::mutex> lk(telemetry_mtx_);
+				battery_[idx].valid = true;
+				battery_[idx].charge = std::clamp(*b.charge, 0.0f, 1.0f);
+				battery_[idx].charging = b.charging;
+			}
 		}
 	};
 

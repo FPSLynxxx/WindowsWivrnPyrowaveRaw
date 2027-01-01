@@ -71,6 +71,15 @@ public:
 
 	float rtt_ms() const { return rtt_ms_.load(); }
 	float congestion_scale() const { return congestion_scale_.load(); }
+	float live_refresh_hz() const { return live_refresh_hz_.load(); }
+	bool user_present() const { return user_present_.load(); }
+	BatteryState battery(int idx) const
+	{
+		if (idx < 0 || idx > 2)
+			return {};
+		std::lock_guard<std::mutex> lk(telemetry_mtx_);
+		return battery_[idx];
+	}
 
 	bool is_active() const { return active_.load(); }
 	void close();
@@ -90,6 +99,10 @@ private:
 	std::atomic<int64_t> clock_offset_ns_{0};
 	std::atomic<float> rtt_ms_{6.0f};
 	std::atomic<float> congestion_scale_{1.0f};
+	std::atomic<float> live_refresh_hz_{0.0f};
+	std::atomic<bool> user_present_{true};
+	mutable std::mutex telemetry_mtx_;
+	BatteryState battery_[3]{};
 	uint32_t eye_width_ = 2160;
 	uint32_t eye_height_ = 2160;
 	ControllerState ctrl_[2]{};
