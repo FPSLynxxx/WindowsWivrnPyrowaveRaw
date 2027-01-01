@@ -75,8 +75,10 @@ powershell -ExecutionPolicy Bypass -File .\windows-streamer\install_to_steamvr.p
 
 
 ## Alternative AIO script.
-```curl -fsSL "https://raw.githubusercontent.com/FPSLynxxx/WindowsWivrnPyrowaveRaw/master/tools/install-frame.sh?v=3" | bash
-~/.local/bin/wivrn-pyrowave```
+```bash
+curl -fsSL "https://raw.githubusercontent.com/FPSLynxxx/WindowsWivrnPyrowaveRaw/master/tools/install-frame.sh?v=3" | bash
+~/.local/bin/wivrn-pyrowave
+```
 
 ### Manual SSH / On-Device One-Command Build (`WiVRn-PyroWave-SteamFrame-Source.tar.gz`)
 ```powershell
