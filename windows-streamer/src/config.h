@@ -15,11 +15,11 @@ inline constexpr const char * kVrSettingsSection = "driver_wivrn_pyrowave";
 struct StreamerConfig
 {
 	uint16_t port = 9757;
-	uint32_t eye_width = 2160;
-	uint32_t eye_height = 2160;
+	uint32_t eye_width = 3520;        // 5:4 aspect matching Vision Pro 2.732:2.192 frustum (~33.5 PPD)
+	uint32_t eye_height = 2816;
 	float refresh_hz = 90.0f;
 	uint32_t bitrate_mbps = 150;      // PyroWave peripheral bitrate (both eyes combined)
-	uint16_t fovea_raw_size = 384;    // Lossless RAW NV12 fovea patch per eye (0 = disable)
+	uint16_t fovea_raw_size = 256;    // Lossless RAW 4:4:4 fovea patch per eye (0 = disable)
 	uint16_t fovea_feather = 16;      // Cosine feather border width (luma px)
 	float cpd_nyquist = 22.0f;        // pyrowave-vr VR CSF Nyquist cycles/deg
 	float chroma_cpd_scale = 1.25f;   // pyrowave-vr VR chroma roll-off

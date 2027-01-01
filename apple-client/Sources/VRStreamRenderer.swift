@@ -9,7 +9,8 @@ struct StreamLayerConfiguration: CompositorLayerConfiguration {
         capabilities: LayerRenderer.Capabilities,
         configuration: inout LayerRenderer.Configuration
     ) {
-        configuration.isFoveationEnabled = false
+        // Enable hardware foveation (VRR) so CompositorServices unlocks full native micro-OLED resolution (~3660x3200)
+        configuration.isFoveationEnabled = capabilities.isFoveationSupported
         configuration.colorFormat = .bgra8Unorm_srgb
         configuration.depthFormat = .depth32Float
 
@@ -251,7 +252,8 @@ final class VRStreamRenderer {
             let vpStr = v0.map { "\(Int($0.width))x\(Int($0.height))" } ?? "none"
             let d0 = decoders[0]
             let r0 = d0?.lastFoveaRect
-            let fStr = r0.map { "has=\($0.hasFrame) fY=\(d0?.lastFoveaAvgY ?? 0) pY=\(d0?.lastPeriphAvgY ?? 0) pkt=\(d0?.lastPushOk ?? 0)/\(d0?.lastPushErr ?? 0) rdy=\(d0?.lastIsReady ?? false)" } ?? "nil"
+            let resStr = d0.map { "\($0.width)x\($0.height)" } ?? "0x0"
+            let fStr = r0.map { "has=\($0.hasFrame) res=\(resStr) fY=\(d0?.lastFoveaAvgY ?? 0) pY=\(d0?.lastPeriphAvgY ?? 0) pkt=\(d0?.lastPushOk ?? 0)/\(d0?.lastPushErr ?? 0) rdy=\(d0?.lastIsReady ?? false)" } ?? "nil"
             AVPLogger.shared.log("tick=\(renderTick) views=\(drawable.views.count) vp=\(vpStr) anc=\(hasAnchor) decOk=\(decodeOkCount) \(fStr)")
         }
 
@@ -288,6 +290,11 @@ final class VRStreamRenderer {
             rpDesc.depthAttachment.loadAction = .clear
             rpDesc.depthAttachment.storeAction = .store
             rpDesc.depthAttachment.clearDepth = 0.0
+
+            if !drawable.rasterizationRateMaps.isEmpty {
+                let rrmIdx = min(texIdx, drawable.rasterizationRateMaps.count - 1)
+                rpDesc.rasterizationRateMap = drawable.rasterizationRateMaps[rrmIdx]
+            }
 
             guard let enc = cmdBuf.makeRenderCommandEncoder(descriptor: rpDesc) else {
                 AVPLogger.shared.log("ERROR: makeRenderCommandEncoder returned nil for view \(viewIdx)!")

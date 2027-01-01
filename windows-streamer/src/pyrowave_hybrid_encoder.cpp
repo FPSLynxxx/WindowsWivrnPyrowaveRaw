@@ -249,16 +249,23 @@ bool PyroWaveHybridEncoder::encode_internal(
 	                                   ? (use_rgb444 ? (size_t(fw) * fh * 3) : (size_t(fw) * fh * 3 / 2))
 	                                   : 0;
 	const size_t pose_bytes = has_pose_quat ? (sizeof(float) * 4) : 0;
-	size_t total_wire = sizeof(uint32_t) * 2 + sizeof(uint16_t) * 6 + fovea_bytes + pose_bytes;
+	// PYRX v3 header: [u32 magic][u16 width][u16 height][u32 pkt_count]
+	size_t total_wire = sizeof(uint32_t) + sizeof(uint16_t) * 2 + sizeof(uint32_t) + sizeof(uint16_t) * 6 + fovea_bytes + pose_bytes;
 	for (size_t i = 0; i < out_packets; ++i)
 		total_wire += sizeof(uint16_t) + packets_[i].size;
 
 	out_wire_frame.resize(total_wire);
 	uint8_t * dst = out_wire_frame.data();
-	uint32_t magic = PYROWAVE_FRAME_MAGIC;
+	uint32_t magic = PYROWAVE_FRAME_MAGIC_V3;
+	uint16_t hdr_w = static_cast<uint16_t>(w);
+	uint16_t hdr_h = static_cast<uint16_t>(h);
 	uint32_t count = static_cast<uint32_t>(out_packets);
 	std::memcpy(dst, &magic, sizeof(magic));
 	dst += sizeof(magic);
+	std::memcpy(dst, &hdr_w, sizeof(hdr_w));
+	dst += sizeof(hdr_w);
+	std::memcpy(dst, &hdr_h, sizeof(hdr_h));
+	dst += sizeof(hdr_h);
 	std::memcpy(dst, &count, sizeof(count));
 	dst += sizeof(count);
 
@@ -335,9 +342,36 @@ bool decode_hybrid_pyrw_frame_nv12(
 		return false;
 
 	uint32_t magic = 0, pkt_count = 0;
+	size_t off = 0;
 	std::memcpy(&magic, wire, sizeof(magic));
-	std::memcpy(&pkt_count, wire + sizeof(magic), sizeof(pkt_count));
-	if (magic != PYROWAVE_FRAME_MAGIC || pkt_count == 0)
+	off += sizeof(magic);
+	if (magic == PYROWAVE_FRAME_MAGIC_V3)
+	{
+		if (wire_size < sizeof(uint32_t) * 2 + sizeof(uint16_t) * 2)
+			return false;
+		uint16_t fw_hdr = 0, fh_hdr = 0;
+		std::memcpy(&fw_hdr, wire + off, sizeof(fw_hdr));
+		off += sizeof(fw_hdr);
+		std::memcpy(&fh_hdr, wire + off, sizeof(fh_hdr));
+		off += sizeof(fh_hdr);
+		if (fw_hdr > 0 && fh_hdr > 0)
+		{
+			width = fw_hdr;
+			height = fh_hdr;
+		}
+		std::memcpy(&pkt_count, wire + off, sizeof(pkt_count));
+		off += sizeof(pkt_count);
+	}
+	else if (magic == PYROWAVE_FRAME_MAGIC)
+	{
+		std::memcpy(&pkt_count, wire + off, sizeof(pkt_count));
+		off += sizeof(pkt_count);
+	}
+	else
+	{
+		return false;
+	}
+	if (pkt_count == 0)
 		return false;
 
 	pyrowave_device dev = nullptr;
@@ -358,7 +392,6 @@ bool decode_hybrid_pyrw_frame_nv12(
 		return false;
 	}
 
-	size_t off = sizeof(uint32_t) * 2;
 	for (uint32_t i = 0; i < pkt_count && off + sizeof(uint16_t) <= wire_size; ++i)
 	{
 		uint16_t psz = 0;

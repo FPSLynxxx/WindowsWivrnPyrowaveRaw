@@ -119,7 +119,7 @@ public:
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, cfg_.ipd_mm / 1000.0f);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserHeadToEyeDepthMeters_Float, 0.015f);
 		vr::VRProperties()->SetFloatProperty(props, vr::Prop_DisplayFrequency_Float, cfg_.refresh_hz);
-		vr::VRProperties()->SetFloatProperty(props, vr::Prop_SecondsFromVsyncToPhotons_Float, 0.011f);
+		vr::VRProperties()->SetFloatProperty(props, vr::Prop_SecondsFromVsyncToPhotons_Float, 0.0f);
 		vr::VRProperties()->SetUint64Property(props, vr::Prop_CurrentUniverseId_Uint64, cfg_.universe_id);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_IsOnDesktop_Bool, false);
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_DisplayDebugMode_Bool, false);
@@ -127,6 +127,13 @@ public:
 		vr::VRProperties()->SetBoolProperty(props, vr::Prop_HasDisplayComponent_Bool, true);
 		vr::VRDriverInput()->CreateBooleanComponent(props, "/proximity", &proximity_handle_);
 		vr::VRDriverInput()->UpdateBooleanComponent(proximity_handle_, true, 0.0);
+
+		// Push exact Vision Pro asymmetric projection bounds to vrserver immediately on Activate
+		// OpenVR convention (matching ALVR fov_to_tangents): vTopLeft=(left, down), vBottomRight=(right, up)
+		vr::HmdRect2_t left_proj{{-1.73205f, -1.19175f}, {1.00000f, 1.00000f}};
+		vr::HmdRect2_t right_proj{{-1.00000f, -1.19175f}, {1.73205f, 1.00000f}};
+		vr::VRServerDriverHost()->SetDisplayProjectionRaw(object_id_, left_proj, right_proj);
+
 		drv_log("Activate: HMD activated, universe=30, eye=" + std::to_string(cfg_.eye_width) + "x" + std::to_string(cfg_.eye_height));
 
 		// Create local D3D11 device for opening SteamVR's shared backbuffer handle
@@ -235,6 +242,10 @@ public:
 			qw = 1.0; qx = qy = qz = 0.0;
 		}
 		pose.qRotation = {qw, qx, qy, qz};
+		submitted_quat_[0] = static_cast<float>(qw);
+		submitted_quat_[1] = static_cast<float>(qx);
+		submitted_quat_[2] = static_cast<float>(qy);
+		submitted_quat_[3] = static_cast<float>(qz);
 		return pose;
 	}
 
@@ -332,6 +343,7 @@ public:
 
 	void GetProjectionRaw(vr::EVREye eEye, float * pfLeft, float * pfRight, float * pfTop, float * pfBottom) override
 	{
+		// OpenVR convention (matching ALVR): pfLeft=-tanL, pfRight=+tanR, pfTop=-tanB, pfBottom=+tanT
 		if (net_ && net_->is_connected())
 		{
 			const auto hp = net_->latest_pose();
@@ -341,13 +353,11 @@ public:
 			{
 				*pfLeft = -hp.eye_tangents[idx][0];
 				*pfRight = hp.eye_tangents[idx][1];
-				*pfTop = -hp.eye_tangents[idx][2];
-				*pfBottom = hp.eye_tangents[idx][3];
+				*pfTop = -hp.eye_tangents[idx][3];
+				*pfBottom = hp.eye_tangents[idx][2];
 				return;
 			}
 		}
-		// Default to Apple Vision Pro native asymmetric frustum tangents so SteamVR's
-		// startup-cached projection matches Vision Pro 1:1 even before client connects.
 		if (eEye == vr::Eye_Left)
 		{
 			*pfLeft = -1.73205f;
@@ -358,8 +368,8 @@ public:
 			*pfLeft = -1.00000f;
 			*pfRight = 1.73205f;
 		}
-		*pfTop = -1.00000f;
-		*pfBottom = 1.19175f;
+		*pfTop = -1.19175f;
+		*pfBottom = 1.00000f;
 	}
 
 	vr::DistortionCoordinates_t ComputeDistortion(vr::EVREye, float fU, float fV) override
@@ -478,7 +488,8 @@ public:
 					gRV = rT / std::max(rT + rB, 0.1f);
 				}
 
-				// Encode Left & Right eyes in parallel to cut Present() latency nearly in half
+				// Encode Left & Right eyes in parallel using the exact pose quaternion submitted to SteamVR
+				float frame_quat[4] = {submitted_quat_[0], submitted_quat_[1], submitted_quat_[2], submitted_quat_[3]};
 				auto futR = std::async(std::launch::async, [&]() {
 					return enc_right_->encode_rgba(
 					        base + size_t(cfg_.eye_width) * 4,
@@ -488,10 +499,10 @@ public:
 					        gRV,
 					        wire_right_,
 					        frame_flags,
-					        hp.quat);
+					        frame_quat);
 				});
 				bool okL = enc_left_->encode_rgba(
-				        base, mapped.RowPitch, is_bgra, gLU, gLV, wire_left_, frame_flags, hp.quat);
+				        base, mapped.RowPitch, is_bgra, gLU, gLV, wire_left_, frame_flags, frame_quat);
 				if (okL)
 					net_->send_frame(0, fid, wire_left_);
 				bool okR = futR.get();
@@ -512,7 +523,8 @@ public:
 				ema_pres_ms_ = (ema_pres_ms_ < 0.01f) ? pres_ms : (ema_pres_ms_ * 0.85f + pres_ms * 0.15f);
 
 				const double total_bytes = double(wire_left_.size() + wire_right_.size());
-				const double raw_bytes = (cfg_.fovea_raw_size > 0) ? (double(cfg_.fovea_raw_size) * cfg_.fovea_raw_size * 1.5 * 2.0) : 0.0;
+				const double bpp = cfg_.fovea_rgb444 ? 3.0 : 1.5;
+				const double raw_bytes = (cfg_.fovea_raw_size > 0) ? (double(cfg_.fovea_raw_size) * cfg_.fovea_raw_size * bpp * 2.0) : 0.0;
 				const double total_mbps = (total_bytes * 8.0 * ema_fps_) / 1e6;
 				const double raw_mbps = (raw_bytes * 8.0 * ema_fps_) / 1e6;
 
@@ -571,12 +583,18 @@ public:
 			std::this_thread::sleep_until(next_vsync_);
 		else
 			next_vsync_ = now;
+		last_vsync_tp_ = std::chrono::steady_clock::now();
 	}
 
 	bool GetTimeSinceLastVsync(float * pfSecondsSinceLastVsync, uint64_t * pulFrameCounter) override
 	{
 		if (pfSecondsSinceLastVsync)
-			*pfSecondsSinceLastVsync = 0.0f;
+		{
+			const auto now = std::chrono::steady_clock::now();
+			*pfSecondsSinceLastVsync = (last_vsync_tp_.time_since_epoch().count() > 0)
+			                                   ? static_cast<float>(std::chrono::duration<double>(now - last_vsync_tp_).count())
+			                                   : 0.0f;
+		}
 		if (pulFrameCounter)
 			*pulFrameCounter = frame_counter_;
 		return true;
@@ -603,8 +621,10 @@ private:
 	uint64_t frame_counter_ = 0;
 	int present_err_logged_ = 0;
 	std::chrono::steady_clock::time_point next_vsync_{};
+	std::chrono::steady_clock::time_point last_vsync_tp_{};
 	std::chrono::steady_clock::time_point last_settings_poll_{};
 	std::chrono::steady_clock::time_point last_present_tp_{};
+	float submitted_quat_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
 	float ema_fps_ = 0.0f;
 	float ema_enc_ms_ = 0.0f;
 	float ema_pres_ms_ = 0.0f;

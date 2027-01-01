@@ -30,7 +30,7 @@ namespace
 constexpr int kCanvasW = 1024;
 constexpr int kCanvasH = 932;
 constexpr int kPerfW = 512;
-constexpr int kPerfH = 192;
+constexpr int kPerfH = 236;
 constexpr UINT kTrayMsg = WM_APP + 1;
 constexpr UINT kTrayId = 1001;
 constexpr UINT kCmdShow = 2001;
@@ -501,7 +501,7 @@ struct OverlayApp
 		        {"Capture FOV", b_fov, (cfg.fov_deg - 90.0f) / 30.0f, 22, 23, true},
 		        {"VR Performance HUD", cfg.perf_overlay ? "ON (Lower FOV)" : "OFF", cfg.perf_overlay ? 1.0f : 0.0f, 30, 31, true},
 		        {"Transport Mode", cfg.tcp_only ? "TCP-Only (Lossless)" : "UDP (Low Latency)", cfg.tcp_only ? 1.0f : 0.0f, 24, 25, false},
-		        {"Eye Resolution", b_res, (cfg.eye_width - 1600.0f) / 960.0f, 26, 27, false},
+		        {"Eye Resolution", b_res, (cfg.eye_width - 2176.0f) / 1664.0f, 26, 27, false},
 		        {"Refresh Rate", b_hz, (cfg.refresh_hz - 72.0f) / 48.0f, 28, 29, false},
 		};
 
@@ -562,7 +562,8 @@ struct OverlayApp
 
 	void handle_click(int id)
 	{
-		static constexpr uint32_t kResPresets[] = {1600, 1920, 2160, 2560};
+		static constexpr uint32_t kResWPresets[] = {2176, 2560, 3072, 3520, 3840};
+		static constexpr uint32_t kResHPresets[] = {1728, 2048, 2432, 2816, 3072};
 		static constexpr float kHzPresets[] = {72.0f, 90.0f, 120.0f};
 		switch (id)
 		{
@@ -599,12 +600,12 @@ struct OverlayApp
 				break;
 			case 26:
 			case 27: {
-				int idx = 2;
-				for (int i = 0; i < 4; ++i)
-					if (kResPresets[i] == cfg.eye_width) idx = i;
-				idx = std::clamp(idx + (id == 27 ? 1 : -1), 0, 3);
-				cfg.eye_width = kResPresets[idx];
-				cfg.eye_height = kResPresets[idx];
+				int idx = 3;
+				for (int i = 0; i < 5; ++i)
+					if (kResWPresets[i] == cfg.eye_width) idx = i;
+				idx = std::clamp(idx + (id == 27 ? 1 : -1), 0, 4);
+				cfg.eye_width = kResWPresets[idx];
+				cfg.eye_height = kResHPresets[idx];
 				break;
 			}
 			case 28:
@@ -692,19 +693,57 @@ struct OverlayApp
 		const COLORREF enc_col = (st.encode_ms <= 4.0f) ? RGB(90, 235, 160) : (st.encode_ms <= 8.0f ? RGB(245, 200, 80) : RGB(245, 95, 95));
 		std::snprintf(l1, sizeof(l1), "%.1f fps", live ? st.fps : 0.0f);
 		std::snprintf(l2, sizeof(l2), "Enc %.2f ms  |  Pres %.2f ms", live ? st.encode_ms : 0.0f, live ? st.present_ms : 0.0f);
-		std::snprintf(l3, sizeof(l3), "Net %.0f Mbps (P:%.0f + RAW:%.0f)  |  Fov %ux%u",
-		              live ? st.total_mbps : 0.0f,
-		              live ? st.periph_mbps : 0.0f,
-		              live ? st.raw_fovea_mbps : 0.0f,
-		              has_stats ? st.fovea_raw_size : cfg.fovea_raw_size,
-		              has_stats ? st.fovea_raw_size : cfg.fovea_raw_size);
+		const float tot_mbps = live ? st.total_mbps : 0.0f;
+		const float p_mbps = live ? st.periph_mbps : 0.0f;
+		const float f_mbps = live ? st.raw_fovea_mbps : 0.0f;
+		const float denom = std::max(tot_mbps, 0.1f);
+		const int p_pct = live ? static_cast<int>(std::round((p_mbps / denom) * 100.0f)) : 0;
+		const int f_pct = live ? (100 - p_pct) : 0;
 
-		draw_p(l1, {18, 36, 175, 70}, font_hud_big, live ? fps_col : RGB(150, 160, 180));
-		draw_p(l2, {180, 42, kPerfW - 18, 68}, font_small, live ? enc_col : RGB(150, 160, 180), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
-		draw_p(l3, {18, 74, kPerfW - 18, 98}, font_small, RGB(175, 215, 245));
+		std::snprintf(l3, sizeof(l3), "Total: %.0f Mbps  |  Fovea %ux%u (%s)",
+		              tot_mbps,
+		              has_stats ? st.fovea_raw_size : cfg.fovea_raw_size,
+		              has_stats ? st.fovea_raw_size : cfg.fovea_raw_size,
+		              cfg.fovea_rgb444 ? "RGB 4:4:4" : "NV12");
+
+		draw_p(l1, {18, 34, 175, 68}, font_hud_big, live ? fps_col : RGB(150, 160, 180));
+		draw_p(l2, {180, 40, kPerfW - 18, 66}, font_small, live ? enc_col : RGB(150, 160, 180), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+		draw_p(l3, {18, 70, kPerfW - 18, 92}, font_small, RGB(210, 228, 248));
+
+		// Peripheral vs. RAW Fovea bandwidth split labels + stacked bar
+		char l_periph[64], l_fovea[64];
+		std::snprintf(l_periph, sizeof(l_periph), "Periph: %.0f Mbps (%d%%)", p_mbps, p_pct);
+		std::snprintf(l_fovea, sizeof(l_fovea), "RAW Fovea: %.0f Mbps (%d%%)", f_mbps, f_pct);
+		draw_p(l_periph, {18, 94, kPerfW / 2, 114}, font_small, RGB(56, 198, 255));
+		draw_p(l_fovea, {kPerfW / 2, 94, kPerfW - 18, 114}, font_small, RGB(52, 235, 140), DT_RIGHT | DT_VCENTER | DT_SINGLELINE);
+
+		RECT split_bg{18, 118, kPerfW - 18, 134};
+		HBRUSH sbr = CreateSolidBrush(RGB(10, 14, 22));
+		FillRect(perf_dc, &split_bg, sbr);
+		DeleteObject(sbr);
+
+		const int sw = split_bg.right - split_bg.left;
+		if (live && tot_mbps > 0.1f)
+		{
+			const int pw = std::clamp(static_cast<int>(sw * (p_mbps / denom)), 0, sw);
+			if (pw > 0)
+			{
+				RECT pr{split_bg.left, split_bg.top, split_bg.left + pw, split_bg.bottom};
+				HBRUSH pbr = CreateSolidBrush(RGB(56, 198, 255));
+				FillRect(perf_dc, &pr, pbr);
+				DeleteObject(pbr);
+			}
+			if (pw < sw)
+			{
+				RECT fr{split_bg.left + pw, split_bg.top, split_bg.right, split_bg.bottom};
+				HBRUSH fbr = CreateSolidBrush(RGB(52, 235, 140));
+				FillRect(perf_dc, &fr, fbr);
+				DeleteObject(fbr);
+			}
+		}
 
 		// 60-frame encode-time sparkline (0..11.1 ms = 90 Hz budget)
-		RECT gbox{18, 108, kPerfW - 18, kPerfH - 16};
+		RECT gbox{18, 144, kPerfW - 18, kPerfH - 14};
 		HBRUSH gbr = CreateSolidBrush(RGB(10, 14, 22));
 		FillRect(perf_dc, &gbox, gbr);
 		DeleteObject(gbr);

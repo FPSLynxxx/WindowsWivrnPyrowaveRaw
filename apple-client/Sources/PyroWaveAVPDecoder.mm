@@ -4,7 +4,8 @@
 #include <cstring>
 #include <vector>
 
-static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u; // "PYRW"
+static constexpr uint32_t kPyroWaveFrameMagic = 0x57525950u;   // "PYRW" (v2)
+static constexpr uint32_t kPyroWaveFrameMagicV3 = 0x58525950u; // "PYRX" (v3 with auto-sync width/height)
 static constexpr uint32_t kPyroWaveFlagFoveaRGB8 = 2u;
 static constexpr uint32_t kPyroWaveFlagHasPoseQuat = 8u;
 
@@ -133,6 +134,48 @@ static constexpr uint32_t kPyroWaveFlagHasPoseQuat = 8u;
     _foveaTexH = fh;
 }
 
+- (BOOL)recreateDecoderWidth:(uint32_t)newW height:(uint32_t)newH {
+    uint32_t w = newW & ~1u;
+    uint32_t h = newH & ~1u;
+    if (w < 256 || h < 256 || w > 4096 || h > 4096) return NO;
+    if (w == _width && h == _height && _pwDecoder && _periphY && _periphCb && _periphCr) return YES;
+
+    if (_pwDecoder) {
+        pyrowave_decoder_destroy(_pwDecoder);
+        _pwDecoder = nullptr;
+    }
+
+    pyrowave_decoder_create_info decInfo{};
+    decInfo.device = _pwDevice;
+    decInfo.width = (int)w;
+    decInfo.height = (int)h;
+    decInfo.chroma = PYROWAVE_CHROMA_SUBSAMPLING_420;
+    if (pyrowave_decoder_create(&decInfo, &_pwDecoder) != PYROWAVE_SUCCESS || !_pwDecoder) {
+        return NO;
+    }
+
+    MTLTextureDescriptor *yDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                     width:w
+                                                                                    height:h
+                                                                                 mipmapped:NO];
+    yDesc.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    yDesc.storageMode = MTLStorageModeShared;
+    _periphY = [_mtlDevice newTextureWithDescriptor:yDesc];
+
+    MTLTextureDescriptor *cDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatR8Unorm
+                                                                                     width:w / 2
+                                                                                    height:h / 2
+                                                                                 mipmapped:NO];
+    cDesc.usage = MTLTextureUsageShaderWrite | MTLTextureUsageShaderRead;
+    cDesc.storageMode = MTLStorageModePrivate;
+    _periphCb = [_mtlDevice newTextureWithDescriptor:cDesc];
+    _periphCr = [_mtlDevice newTextureWithDescriptor:cDesc];
+
+    _width = w;
+    _height = h;
+    return (_periphY != nil && _periphCb != nil && _periphCr != nil);
+}
+
 - (BOOL)decodeFrameData:(NSData *)frameData
           commandBuffer:(id<MTLCommandBuffer>)commandBuffer {
     const uint8_t *wire = (const uint8_t *)frameData.bytes;
@@ -141,15 +184,34 @@ static constexpr uint32_t kPyroWaveFlagHasPoseQuat = 8u;
 
     uint32_t magic = 0;
     uint32_t pktCount = 0;
+    size_t off = 0;
     std::memcpy(&magic, wire, sizeof(magic));
-    std::memcpy(&pktCount, wire + sizeof(magic), sizeof(pktCount));
-    if (magic != kPyroWaveFrameMagic || pktCount == 0 || pktCount > 8192) return NO;
+    off += sizeof(magic);
+
+    if (magic == kPyroWaveFrameMagicV3) {
+        if (wireSize < sizeof(uint32_t) * 2 + sizeof(uint16_t) * 2) return NO;
+        uint16_t hdrW = 0, hdrH = 0;
+        std::memcpy(&hdrW, wire + off, sizeof(hdrW));
+        off += sizeof(hdrW);
+        std::memcpy(&hdrH, wire + off, sizeof(hdrH));
+        off += sizeof(hdrH);
+        std::memcpy(&pktCount, wire + off, sizeof(pktCount));
+        off += sizeof(pktCount);
+        if (hdrW != _width || hdrH != _height) {
+            if (![self recreateDecoderWidth:hdrW height:hdrH]) return NO;
+        }
+    } else if (magic == kPyroWaveFrameMagic) {
+        std::memcpy(&pktCount, wire + off, sizeof(pktCount));
+        off += sizeof(pktCount);
+    } else {
+        return NO;
+    }
+    if (pktCount == 0 || pktCount > 8192) return NO;
 
     pyrowave_decoder_clear(_pwDecoder);
 
     uint32_t pushOk = 0;
     uint32_t pushErr = 0;
-    size_t off = sizeof(uint32_t) * 2;
     bool pktWalkComplete = true;
     for (uint32_t i = 0; i < pktCount; ++i) {
         if (off + sizeof(uint16_t) > wireSize) {

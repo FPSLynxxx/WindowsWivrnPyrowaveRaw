@@ -10,7 +10,8 @@
 namespace wivrn_win
 {
 
-constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u; // "PYRW"
+constexpr uint32_t PYROWAVE_FRAME_MAGIC = 0x57525950u;    // "PYRW" (v2)
+constexpr uint32_t PYROWAVE_FRAME_MAGIC_V3 = 0x58525950u; // "PYRX" (v3: includes u16 width, u16 height for auto-sync)
 constexpr size_t PYROWAVE_PACKET_BOUNDARY = 1200;
 constexpr uint16_t PYROWAVE_FLAG_NATIVE_FOV = 1u;
 constexpr uint16_t PYROWAVE_FLAG_FOVEA_RGB8 = 2u;
