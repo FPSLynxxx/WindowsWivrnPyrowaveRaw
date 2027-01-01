@@ -17,6 +17,8 @@ constexpr uint16_t PYROWAVE_FLAG_NATIVE_FOV = 1u;
 constexpr uint16_t PYROWAVE_FLAG_FOVEA_RGB8 = 2u;
 constexpr uint16_t PYROWAVE_FLAG_FOVEA_DEBUG_BOX = 4u;
 constexpr uint16_t PYROWAVE_FLAG_HAS_POSE_QUAT = 8u;
+constexpr uint16_t PYROWAVE_FLAG_FOVEA_WARP = 16u;
+constexpr float PYROWAVE_FOVEA_WARP_K = 0.85f;
 
 struct HybridEncodeParams
 {
@@ -29,6 +31,7 @@ struct HybridEncodeParams
 	float cpd_nyquist = 22.0f;
 	float chroma_cpd_scale = 1.25f;
 	bool fovea_rgb444 = true; // True uncompressed 24-bit RGB 4:4:4 fovea (bit 1 in frame_flags)
+	bool fovea_warp = true;   // Non-linear parafoveal warp + core bit reclamation (bit 4 in frame_flags)
 };
 
 /// Encodes one eye frame into WiVRn's exact PYRW v2 wire format:
@@ -71,7 +74,8 @@ public:
 	        uint16_t fovea_feather,
 	        float cpd_nyquist,
 	        float chroma_cpd_scale,
-	        bool fovea_rgb444 = true);
+	        bool fovea_rgb444 = true,
+	        bool fovea_warp = true);
 
 	uint32_t width() const { return params_.width; }
 	uint32_t height() const { return params_.height; }

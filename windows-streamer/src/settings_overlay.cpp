@@ -28,7 +28,7 @@ namespace
 {
 
 constexpr int kCanvasW = 1024;
-constexpr int kCanvasH = 932;
+constexpr int kCanvasH = 986;
 constexpr int kPerfW = 512;
 constexpr int kPerfH = 236;
 constexpr UINT kTrayMsg = WM_APP + 1;
@@ -69,6 +69,7 @@ void write_vr_settings(const wivrn_win::StreamerConfig & c)
 		s->SetBool(sec, "perf_overlay", c.perf_overlay);
 		s->SetBool(sec, "fovea_rgb444", c.fovea_rgb444);
 		s->SetBool(sec, "fovea_debug_box", c.fovea_debug_box);
+		s->SetBool(sec, "fovea_warp", c.fovea_warp);
 	}
 	wivrn_win::save_config_file(get_config_path(), c);
 }
@@ -111,6 +112,7 @@ wivrn_win::StreamerConfig read_vr_settings()
 		c.perf_overlay = rb("perf_overlay", c.perf_overlay);
 		c.fovea_rgb444 = rb("fovea_rgb444", c.fovea_rgb444);
 		c.fovea_debug_box = rb("fovea_debug_box", c.fovea_debug_box);
+		c.fovea_warp = rb("fovea_warp", c.fovea_warp);
 	}
 	return c;
 }
@@ -494,6 +496,7 @@ struct OverlayApp
 		        {"RAW Fovea Size", b_fov_sz, cfg.fovea_raw_size / 768.0f, 12, 13, true},
 		        {"RAW Fovea Format", cfg.fovea_rgb444 ? "RGB 4:4:4 (24-bit)" : "NV12 4:2:0 (12-bit)", cfg.fovea_rgb444 ? 1.0f : 0.0f, 32, 33, true},
 		        {"RAW Fovea Debug Box", cfg.fovea_debug_box ? "ON (Highlight)" : "OFF", cfg.fovea_debug_box ? 1.0f : 0.0f, 34, 35, true},
+		        {"Parafoveal Warp (FFR)", cfg.fovea_warp ? "ON (3.4x Ring)" : "OFF (Linear)", cfg.fovea_warp ? 1.0f : 0.0f, 36, 37, true},
 		        {"RAW Fovea Feather", b_fth, cfg.fovea_feather / 64.0f, 14, 15, true},
 		        {"CSF Nyquist (VR)", b_cpd, (cfg.cpd_nyquist - 8.0f) / 40.0f, 16, 17, true},
 		        {"Chroma CSF Scale", b_chr, (cfg.chroma_cpd_scale - 0.5f) / 2.5f, 18, 19, true},
@@ -587,6 +590,8 @@ struct OverlayApp
 			case 33: cfg.fovea_rgb444 = !cfg.fovea_rgb444; break;
 			case 34:
 			case 35: cfg.fovea_debug_box = !cfg.fovea_debug_box; break;
+			case 36:
+			case 37: cfg.fovea_warp = !cfg.fovea_warp; break;
 			case 30:
 			case 31:
 				cfg.perf_overlay = !cfg.perf_overlay;

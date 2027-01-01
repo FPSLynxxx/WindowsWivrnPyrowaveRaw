@@ -27,6 +27,44 @@ inline float edge_weight(uint16_t pos, uint16_t len, uint16_t f)
 	const float t = (float(d) + 0.5f) / float(f);
 	return 0.5f - 0.5f * std::cos(t * 3.14159265f);
 }
+
+// Forward rational foveation warp: display u -> encoded u_enc (higher density near center c)
+inline float warp_axis(float u, float c, float k)
+{
+	c = std::clamp(c, 0.05f, 0.95f);
+	if (u < c)
+	{
+		float s = std::clamp((c - u) / c, 0.0f, 1.0f);
+		float se = ((1.0f + k) * s) / (1.0f + k * s);
+		return c * (1.0f - se);
+	}
+	else
+	{
+		float span = 1.0f - c;
+		float s = std::clamp((u - c) / span, 0.0f, 1.0f);
+		float se = ((1.0f + k) * s) / (1.0f + k * s);
+		return c + span * se;
+	}
+}
+
+// Exact analytic inverse: encoded u_enc -> display source u
+inline float unwarp_axis(float ue, float c, float k)
+{
+	c = std::clamp(c, 0.05f, 0.95f);
+	if (ue < c)
+	{
+		float se = std::clamp((c - ue) / c, 0.0f, 1.0f);
+		float s = se / (1.0f + k - k * se);
+		return c * (1.0f - s);
+	}
+	else
+	{
+		float span = 1.0f - c;
+		float se = std::clamp((ue - c) / span, 0.0f, 1.0f);
+		float s = se / (1.0f + k - k * se);
+		return c + span * s;
+	}
+}
 } // namespace
 
 PyroWaveHybridEncoder::PyroWaveHybridEncoder(const HybridEncodeParams & params) :
@@ -70,7 +108,8 @@ void PyroWaveHybridEncoder::update_runtime_params(
         uint16_t fovea_feather,
         float cpd_nyquist,
         float chroma_cpd_scale,
-        bool fovea_rgb444)
+        bool fovea_rgb444,
+        bool fovea_warp)
 {
 	std::lock_guard<std::mutex> lock(param_mtx_);
 	params_.target_bitrate_bps = std::clamp(target_bitrate_bps, 5'000'000u, 500'000'000u);
@@ -81,6 +120,7 @@ void PyroWaveHybridEncoder::update_runtime_params(
 	params_.cpd_nyquist = std::clamp(cpd_nyquist, 4.0f, 64.0f);
 	params_.chroma_cpd_scale = std::clamp(chroma_cpd_scale, 0.5f, 4.0f);
 	params_.fovea_rgb444 = fovea_rgb444;
+	params_.fovea_warp = fovea_warp;
 	if (csf_changed && pw_encoder_)
 		pyrowave_encoder_set_csf_params(pw_encoder_, params_.cpd_nyquist, params_.chroma_cpd_scale);
 }
@@ -97,6 +137,14 @@ bool PyroWaveHybridEncoder::encode_rgba(
 {
 	const uint32_t w = params_.width;
 	const uint32_t h = params_.height;
+	bool do_warp = false;
+	uint16_t f_sz = 0, f_fth = 0;
+	{
+		std::lock_guard<std::mutex> lock(param_mtx_);
+		do_warp = params_.fovea_warp;
+		f_sz = params_.fovea_raw_size;
+		f_fth = params_.fovea_feather;
+	}
 	uint8_t * y_plane = nv12_scratch_.data();
 	uint8_t * uv_plane = y_plane + size_t(w) * h;
 
@@ -104,7 +152,71 @@ bool PyroWaveHybridEncoder::encode_rgba(
 	const int g_off = 1;
 	const int b_off = is_bgra ? 0 : 2;
 
-	// Multi-threaded full-range BT.709 RGB -> NV12 (64-row stripes across CPU cores via PPL)
+	// Precompute 1D unwarp lookup tables (zero inner-loop float math!)
+	std::vector<uint32_t> x_lut(w);
+	std::vector<uint32_t> y_lut(h);
+	const float gu = std::clamp(gaze_u, 0.05f, 0.95f);
+	const float gv = std::clamp(gaze_v, 0.05f, 0.95f);
+	if (do_warp)
+	{
+		frame_flags |= PYROWAVE_FLAG_FOVEA_WARP;
+		for (uint32_t x = 0; x < w; ++x)
+		{
+			float us = unwarp_axis((float(x) + 0.5f) / float(w), gu, PYROWAVE_FOVEA_WARP_K);
+			x_lut[x] = std::min<uint32_t>(w - 1, static_cast<uint32_t>(us * float(w)));
+		}
+		for (uint32_t y = 0; y < h; ++y)
+		{
+			float vs = unwarp_axis((float(y) + 0.5f) / float(h), gv, PYROWAVE_FOVEA_WARP_K);
+			y_lut[y] = std::min<uint32_t>(h - 1, static_cast<uint32_t>(vs * float(h)));
+		}
+	}
+	else
+	{
+		frame_flags &= static_cast<uint16_t>(~PYROWAVE_FLAG_FOVEA_WARP);
+	}
+
+	// Compute overwritten RAW fovea inner core bounds in encoded NV12 coordinates
+	// so PyroWave spends ~0 bits on pixels that will be 100% replaced by RAW 4:4:4 fovea
+	uint32_t core_x0 = w, core_x1 = 0, core_y0 = h, core_y1 = 0;
+	uint8_t core_y_dc = 128, core_cb_dc = 128, core_cr_dc = 128;
+	if (f_sz > 0)
+	{
+		const uint32_t fw = std::min<uint32_t>(f_sz, w) & ~1u;
+		const uint32_t fh = std::min<uint32_t>(f_sz, h) & ~1u;
+		const uint32_t cx = static_cast<uint32_t>(gu * float(w));
+		const uint32_t cy = static_cast<uint32_t>(gv * float(h));
+		const uint32_t fx = static_cast<uint32_t>(std::clamp<int32_t>(int32_t(cx) - int32_t(fw) / 2, 0, int32_t(w) - int32_t(fw))) & ~1u;
+		const uint32_t fy = static_cast<uint32_t>(std::clamp<int32_t>(int32_t(cy) - int32_t(fh) / 2, 0, int32_t(h) - int32_t(fh))) & ~1u;
+		const uint32_t margin = std::min<uint32_t>(f_fth + 12u, std::min(fw, fh) / 2);
+		if (margin * 2 + 16 < fw && margin * 2 + 16 < fh)
+		{
+			float u0 = float(fx + margin) / float(w);
+			float u1 = float(fx + fw - margin) / float(w);
+			float v0 = float(fy + margin) / float(h);
+			float v1 = float(fy + fh - margin) / float(h);
+			if (do_warp)
+			{
+				u0 = warp_axis(u0, gu, PYROWAVE_FOVEA_WARP_K);
+				u1 = warp_axis(u1, gu, PYROWAVE_FOVEA_WARP_K);
+				v0 = warp_axis(v0, gv, PYROWAVE_FOVEA_WARP_K);
+				v1 = warp_axis(v1, gv, PYROWAVE_FOVEA_WARP_K);
+			}
+			core_x0 = static_cast<uint32_t>(u0 * float(w)) & ~1u;
+			core_x1 = static_cast<uint32_t>(u1 * float(w)) & ~1u;
+			core_y0 = static_cast<uint32_t>(v0 * float(h)) & ~1u;
+			core_y1 = static_cast<uint32_t>(v1 * float(h)) & ~1u;
+			// Sample center pixel DC color for seamless wavelet zero-detail fill
+			const uint8_t * cp = rgba + size_t(std::min(cy, h - 1)) * row_pitch_bytes + size_t(std::min(cx, w - 1)) * 4;
+			int cr = cp[r_off], cg = cp[g_off], cb = cp[b_off];
+			core_y_dc = clamp_u8((54 * cr + 183 * cg + 18 * cb + 128) >> 8);
+			core_cb_dc = clamp_u8(((-29 * cr - 99 * cg + 128 * cb + 128) >> 8) + 128);
+			core_cr_dc = clamp_u8(((128 * cr - 116 * cg - 12 * cb + 128) >> 8) + 128);
+		}
+	}
+
+	// Multi-threaded full-range BT.709 RGB -> (optionally fovea-warped) NV12
+	// + bit-reclaiming inner core flatten + gentle far-periphery low-pass
 	const uint32_t block_rows = 64;
 	const uint32_t num_blocks = (h + block_rows - 1) / block_rows;
 	concurrency::parallel_for(uint32_t(0), num_blocks, [&](uint32_t blk) {
@@ -112,32 +224,63 @@ bool PyroWaveHybridEncoder::encode_rgba(
 		const uint32_t y_end = std::min(y_start + block_rows, h);
 		for (uint32_t y = y_start; y < y_end; y += 2)
 		{
-			const uint8_t * src0 = rgba + size_t(y) * row_pitch_bytes;
-			const uint8_t * src1 = rgba + size_t(y + 1) * row_pitch_bytes;
+			const uint8_t * src0 = rgba + size_t(do_warp ? y_lut[y] : y) * row_pitch_bytes;
+			const uint8_t * src1 = rgba + size_t(do_warp ? y_lut[y + 1] : (y + 1)) * row_pitch_bytes;
 			uint8_t * dy0 = y_plane + size_t(y) * w;
 			uint8_t * dy1 = y_plane + size_t(y + 1) * w;
 			uint8_t * duv = uv_plane + size_t(y / 2) * w;
 
+			const bool in_core_y = (y >= core_y0 && y + 1 < core_y1);
+			const float ny = (float(y) / float(h)) - gv;
+
 			for (uint32_t x = 0; x < w; x += 2)
 			{
-				const uint8_t * p00 = src0 + x * 4;
-				const uint8_t * p01 = p00 + 4;
-				const uint8_t * p10 = src1 + x * 4;
-				const uint8_t * p11 = p10 + 4;
+				if (in_core_y && x >= core_x0 && x + 1 < core_x1)
+				{
+					dy0[x] = core_y_dc;
+					dy0[x + 1] = core_y_dc;
+					dy1[x] = core_y_dc;
+					dy1[x + 1] = core_y_dc;
+					duv[x] = core_cb_dc;
+					duv[x + 1] = core_cr_dc;
+					continue;
+				}
+
+				const uint32_t sx0 = do_warp ? x_lut[x] : x;
+				const uint32_t sx1 = do_warp ? x_lut[x + 1] : (x + 1);
+				const uint8_t * p00 = src0 + size_t(sx0) * 4;
+				const uint8_t * p01 = src0 + size_t(sx1) * 4;
+				const uint8_t * p10 = src1 + size_t(sx0) * 4;
+				const uint8_t * p11 = src1 + size_t(sx1) * 4;
 
 				int r00 = p00[r_off], g00 = p00[g_off], b00 = p00[b_off];
 				int r01 = p01[r_off], g01 = p01[g_off], b01 = p01[b_off];
 				int r10 = p10[r_off], g10 = p10[g_off], b10 = p10[b_off];
 				int r11 = p11[r_off], g11 = p11[g_off], b11 = p11[b_off];
 
-				dy0[x]     = clamp_u8((54 * r00 + 183 * g00 + 18 * b00 + 128) >> 8);
-				dy0[x + 1] = clamp_u8((54 * r01 + 183 * g01 + 18 * b01 + 128) >> 8);
-				dy1[x]     = clamp_u8((54 * r10 + 183 * g10 + 18 * b10 + 128) >> 8);
-				dy1[x + 1] = clamp_u8((54 * r11 + 183 * g11 + 18 * b11 + 128) >> 8);
-
 				int r = (r00 + r01 + r10 + r11 + 2) >> 2;
 				int g = (g00 + g01 + g10 + g11 + 2) >> 2;
 				int b = (b00 + b01 + b10 + b11 + 2) >> 2;
+
+				// Gently low-pass far periphery (> 0.36 radial distance from gaze) so PyroWave pours bits into parafovea
+				const float nx = (float(x) / float(w)) - gu;
+				const float r2 = nx * nx + ny * ny;
+				if (r2 > 0.13f) // r > ~0.36
+				{
+					uint8_t yavg = clamp_u8((54 * r + 183 * g + 18 * b + 128) >> 8);
+					dy0[x] = yavg;
+					dy0[x + 1] = yavg;
+					dy1[x] = yavg;
+					dy1[x + 1] = yavg;
+				}
+				else
+				{
+					dy0[x]     = clamp_u8((54 * r00 + 183 * g00 + 18 * b00 + 128) >> 8);
+					dy0[x + 1] = clamp_u8((54 * r01 + 183 * g01 + 18 * b01 + 128) >> 8);
+					dy1[x]     = clamp_u8((54 * r10 + 183 * g10 + 18 * b10 + 128) >> 8);
+					dy1[x + 1] = clamp_u8((54 * r11 + 183 * g11 + 18 * b11 + 128) >> 8);
+				}
+
 				duv[x]     = clamp_u8(((-29 * r - 99 * g + 128 * b + 128) >> 8) + 128);
 				duv[x + 1] = clamp_u8(((128 * r - 116 * g - 12 * b + 128) >> 8) + 128);
 			}

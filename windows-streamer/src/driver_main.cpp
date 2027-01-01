@@ -90,6 +90,7 @@ wivrn_win::StreamerConfig load_steamvr_settings(const wivrn_win::StreamerConfig 
 	c.tcp_only = read_b("tcp_only", c.tcp_only);
 	c.fovea_rgb444 = read_b("fovea_rgb444", c.fovea_rgb444);
 	c.fovea_debug_box = read_b("fovea_debug_box", c.fovea_debug_box);
+	c.fovea_warp = read_b("fovea_warp", c.fovea_warp);
 	return c;
 }
 
@@ -165,6 +166,7 @@ public:
 			ep.cpd_nyquist = cfg_.cpd_nyquist;
 			ep.chroma_cpd_scale = cfg_.chroma_cpd_scale;
 			ep.fovea_rgb444 = cfg_.fovea_rgb444;
+			ep.fovea_warp = cfg_.fovea_warp;
 
 			enc_left_ = std::make_unique<wivrn_win::PyroWaveHybridEncoder>(ep);
 			enc_right_ = std::make_unique<wivrn_win::PyroWaveHybridEncoder>(ep);
@@ -268,6 +270,7 @@ public:
 				        next.fovea_raw_size != cfg_.fovea_raw_size ||
 				        next.fovea_feather != cfg_.fovea_feather ||
 				        next.fovea_rgb444 != cfg_.fovea_rgb444 ||
+				        next.fovea_warp != cfg_.fovea_warp ||
 				        std::abs(next.cpd_nyquist - cfg_.cpd_nyquist) > 1e-3f ||
 				        std::abs(next.chroma_cpd_scale - cfg_.chroma_cpd_scale) > 1e-3f;
 				if (enc_changed)
@@ -276,16 +279,17 @@ public:
 					cfg_.fovea_raw_size = next.fovea_raw_size;
 					cfg_.fovea_feather = next.fovea_feather;
 					cfg_.fovea_rgb444 = next.fovea_rgb444;
+					cfg_.fovea_warp = next.fovea_warp;
 					cfg_.cpd_nyquist = next.cpd_nyquist;
 					cfg_.chroma_cpd_scale = next.chroma_cpd_scale;
 					const uint32_t per_eye_bps = (cfg_.bitrate_mbps * 1'000'000u) / 2u;
 					if (enc_left_)
-						enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444);
+						enc_left_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444, cfg_.fovea_warp);
 					if (enc_right_)
-						enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444);
+						enc_right_->update_runtime_params(per_eye_bps, cfg_.fovea_raw_size, cfg_.fovea_feather, cfg_.cpd_nyquist, cfg_.chroma_cpd_scale, cfg_.fovea_rgb444, cfg_.fovea_warp);
 					drv_log("HotReload: bitrate=" + std::to_string(cfg_.bitrate_mbps) + "Mbps fovea=" +
 					        std::to_string(cfg_.fovea_raw_size) + "px rgb444=" + (cfg_.fovea_rgb444 ? "1" : "0") +
-					        " feather=" + std::to_string(cfg_.fovea_feather));
+					        " warp=" + (cfg_.fovea_warp ? "1" : "0") + " feather=" + std::to_string(cfg_.fovea_feather));
 				}
 				if (std::abs(next.ipd_mm - cfg_.ipd_mm) > 1e-3f)
 				{

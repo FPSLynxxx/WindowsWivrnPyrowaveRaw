@@ -294,6 +294,90 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_pyrowave::encode(
 	}
 
 	uint8_t * mapped = static_cast<uint8_t *>(in[slot].buffer.map());
+
+	// Compute exact eye-tracked (or fixed) fovea patch rect in encoded image pixels BEFORE wavelet encode
+	// so we can extract untouched RAW fovea bytes and flatten the overwritten inner core to reclaim bits
+	// for the parafoveal ring right outside the fovea box.
+	uint16_t fx = 0, fy = 0, fw = 0, fh = 0;
+	if (fovea_raw_size > 0 && stream_idx < 2)
+	{
+		auto axis_center = [](const std::vector<uint16_t> & buckets, uint32_t dim) -> uint32_t {
+			if (buckets.empty())
+				return dim / 2;
+			const size_t mid = buckets.size() / 2;
+			uint32_t start = 0;
+			for (size_t i = 0; i < mid; ++i)
+				start += buckets[i];
+			return std::min(dim, start + uint32_t(buckets[mid]) / 2);
+		};
+		const auto & fov = current_view_info().foveation[stream_idx];
+		const uint32_t cx = axis_center(fov.x, extent.width);
+		const uint32_t cy = axis_center(fov.y, extent.height);
+
+		fw = static_cast<uint16_t>(std::min<uint32_t>(fovea_raw_size, extent.width) & ~1u);
+		fh = static_cast<uint16_t>(std::min<uint32_t>(fovea_raw_size, extent.height) & ~1u);
+		const int32_t x0 = std::clamp<int32_t>(int32_t(cx) - int32_t(fw) / 2, 0, int32_t(extent.width) - int32_t(fw));
+		const int32_t y0 = std::clamp<int32_t>(int32_t(cy) - int32_t(fh) / 2, 0, int32_t(extent.height) - int32_t(fh));
+		fx = static_cast<uint16_t>(x0 & ~1);
+		fy = static_cast<uint16_t>(y0 & ~1);
+	}
+
+	const uint16_t feather = (fw > 0 && fh > 0) ? std::min<uint16_t>(fovea_feather, std::min(fw, fh) / 4) : 0;
+	const size_t bps_sample = (bit_depth == 10) ? 2 : 1;
+	const size_t fovea_y_bytes = size_t(fw) * fh * bps_sample;
+	const size_t fovea_uv_bytes = (size_t(fw) * fh / 2) * bps_sample;
+	const size_t fovea_payload_bytes = (fw > 0 && fh > 0) ? (fovea_y_bytes + fovea_uv_bytes) : 0;
+
+	std::vector<uint8_t> fovea_copy(fovea_payload_bytes);
+	if (fw > 0 && fh > 0)
+	{
+		// Extract untouched RAW fovea patch first
+		uint8_t * fdst = fovea_copy.data();
+		const size_t y_stride = size_t(extent.width) * bps_sample;
+		const size_t row_bytes = size_t(fw) * bps_sample;
+		for (uint16_t row = 0; row < fh; ++row)
+		{
+			const uint8_t * src_row = mapped + size_t(fy + row) * y_stride + size_t(fx) * bps_sample;
+			std::memcpy(fdst, src_row, row_bytes);
+			fdst += row_bytes;
+		}
+		const uint8_t * uv_base = mapped + size_t(extent.width) * extent.height * bps_sample;
+		const uint16_t uv_h = fh / 2;
+		const uint16_t uv_y0 = fy / 2;
+		for (uint16_t row = 0; row < uv_h; ++row)
+		{
+			const uint8_t * src_row = uv_base + size_t(uv_y0 + row) * y_stride + size_t(fx) * bps_sample;
+			std::memcpy(fdst, src_row, row_bytes);
+			fdst += row_bytes;
+		}
+
+		// Flatten strictly overwritten inner core in staging buffer (8-bit NV12) so PyroWave
+		// spends ~0 bits on pixels that will be replaced 100% by RAW fovea
+		const uint16_t margin = static_cast<uint16_t>(std::min<uint32_t>(feather + 12u, std::min(fw, fh) / 2));
+		if (bit_depth == 8 && margin * 2 + 16 < fw && margin * 2 + 16 < fh)
+		{
+			const uint16_t ix0 = static_cast<uint16_t>((fx + margin) & ~1u);
+			const uint16_t iy0 = static_cast<uint16_t>((fy + margin) & ~1u);
+			const uint16_t iw = static_cast<uint16_t>((fw - margin * 2) & ~1u);
+			const uint16_t ih = static_cast<uint16_t>((fh - margin * 2) & ~1u);
+			const uint8_t dc_y = mapped[size_t(fy + fh / 2) * extent.width + (fx + fw / 2)];
+			uint8_t * uv_mut = mapped + size_t(extent.width) * extent.height;
+			const uint8_t dc_cb = uv_mut[size_t((fy + fh / 2) / 2) * extent.width + ((fx + fw / 2) & ~1u)];
+			const uint8_t dc_cr = uv_mut[size_t((fy + fh / 2) / 2) * extent.width + ((fx + fw / 2) & ~1u) + 1];
+			for (uint16_t r = 0; r < ih; ++r)
+				std::memset(mapped + size_t(iy0 + r) * extent.width + ix0, dc_y, iw);
+			for (uint16_t r = 0; r < ih / 2; ++r)
+			{
+				uint8_t * uvr = uv_mut + size_t(iy0 / 2 + r) * extent.width + ix0;
+				for (uint16_t c = 0; c < iw; c += 2)
+				{
+					uvr[c] = dc_cb;
+					uvr[c + 1] = dc_cr;
+				}
+			}
+		}
+	}
+
 	pyrowave_cpu_buffer cpu_buf{};
 	cpu_buf.width = static_cast<int>(extent.width);
 	cpu_buf.height = static_cast<int>(extent.height);
@@ -382,36 +466,6 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_pyrowave::encode(
 		return {};
 	}
 
-	// Compute exact eye-tracked (or fixed) fovea patch rect in encoded image pixels (even-aligned for 4:2:0)
-	uint16_t fx = 0, fy = 0, fw = 0, fh = 0;
-	if (fovea_raw_size > 0 && stream_idx < 2)
-	{
-		auto axis_center = [](const std::vector<uint16_t> & buckets, uint32_t dim) -> uint32_t {
-			if (buckets.empty())
-				return dim / 2;
-			const size_t mid = buckets.size() / 2;
-			uint32_t start = 0;
-			for (size_t i = 0; i < mid; ++i)
-				start += buckets[i];
-			return std::min(dim, start + uint32_t(buckets[mid]) / 2);
-		};
-		const auto & fov = current_view_info().foveation[stream_idx];
-		const uint32_t cx = axis_center(fov.x, extent.width);
-		const uint32_t cy = axis_center(fov.y, extent.height);
-
-		fw = static_cast<uint16_t>(std::min<uint32_t>(fovea_raw_size, extent.width) & ~1u);
-		fh = static_cast<uint16_t>(std::min<uint32_t>(fovea_raw_size, extent.height) & ~1u);
-		const int32_t x0 = std::clamp<int32_t>(int32_t(cx) - int32_t(fw) / 2, 0, int32_t(extent.width) - int32_t(fw));
-		const int32_t y0 = std::clamp<int32_t>(int32_t(cy) - int32_t(fh) / 2, 0, int32_t(extent.height) - int32_t(fh));
-		fx = static_cast<uint16_t>(x0 & ~1);
-		fy = static_cast<uint16_t>(y0 & ~1);
-	}
-
-	const size_t bps = (bit_depth == 10) ? 2 : 1;
-	const size_t fovea_y_bytes = size_t(fw) * fh * bps;
-	const size_t fovea_uv_bytes = (size_t(fw) * fh / 2) * bps;
-	const size_t fovea_payload_bytes = (fw > 0 && fh > 0) ? (fovea_y_bytes + fovea_uv_bytes) : 0;
-
 	// Frame format (PYRX v3):
 	// [u32 magic][u16 width][u16 height][u32 packet_count]
 	//   [u16 pkt_size][pkt_bytes...] * packet_count
@@ -445,7 +499,6 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_pyrowave::encode(
 		dst += packets[i].size;
 	}
 
-	const uint16_t feather = (fw > 0 && fh > 0) ? std::min<uint16_t>(fovea_feather, std::min(fw, fh) / 4) : 0;
 	uint16_t flags = (bit_depth == 10) ? PYROWAVE_FLAG_TENBIT : 0u;
 	if (fovea_debug_box)
 		flags |= PYROWAVE_FLAG_FOVEA_DEBUG_BOX;
@@ -453,27 +506,10 @@ std::optional<wivrn::video_encoder::data> wivrn::video_encoder_pyrowave::encode(
 	std::memcpy(dst, fhdr, sizeof(fhdr));
 	dst += sizeof(fhdr);
 
-	if (fw > 0 && fh > 0)
+	if (fovea_payload_bytes > 0)
 	{
-		// Copy raw uncompressed Y plane patch
-		const size_t y_stride = size_t(extent.width) * bps;
-		const size_t row_bytes = size_t(fw) * bps;
-		for (uint16_t row = 0; row < fh; ++row)
-		{
-			const uint8_t * src_row = mapped + size_t(fy + row) * y_stride + size_t(fx) * bps;
-			std::memcpy(dst, src_row, row_bytes);
-			dst += row_bytes;
-		}
-		// Copy raw uncompressed interleaved CbCr plane patch (NV12 or P010)
-		const uint8_t * uv_base = mapped + size_t(extent.width) * extent.height * bps;
-		const uint16_t uv_h = fh / 2;
-		const uint16_t uv_y0 = fy / 2;
-		for (uint16_t row = 0; row < uv_h; ++row)
-		{
-			const uint8_t * src_row = uv_base + size_t(uv_y0 + row) * y_stride + size_t(fx) * bps;
-			std::memcpy(dst, src_row, row_bytes);
-			dst += row_bytes;
-		}
+		std::memcpy(dst, fovea_copy.data(), fovea_payload_bytes);
+		dst += fovea_payload_bytes;
 	}
 
 	return wivrn::video_encoder::data{

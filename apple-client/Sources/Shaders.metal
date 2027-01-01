@@ -77,6 +77,20 @@ static inline float3 quatRotate(float4 q, float3 v) {
     return v + q.w * t + cross(q.xyz, t);
 }
 
+static inline float warpAxis(float u, float c, float k) {
+    c = clamp(c, 0.05, 0.95);
+    if (u < c) {
+        float s = clamp((c - u) / c, 0.0, 1.0);
+        float se = ((1.0 + k) * s) / (1.0 + k * s);
+        return c * (1.0 - se);
+    } else {
+        float span = 1.0 - c;
+        float s = clamp((u - c) / span, 0.0, 1.0);
+        float se = ((1.0 + k) * s) / (1.0 + k * s);
+        return c + span * se;
+    }
+}
+
 static inline float3 srgbToLinear(float3 c) {
     float3 lo = c / 12.92;
     float3 hi = pow(max((c + 0.055) / 1.055, float3(0.0)), float3(2.4));
@@ -146,10 +160,22 @@ fragment float4 compositeEyeFragment(
 
     constexpr sampler linSampler(filter::linear, address::clamp_to_edge);
 
+    // If PC enabled non-linear parafoveal warp (frameFlags bit 4), map display srcUV -> warped periphUV
+    float2 periphUV = srcUV;
+    if ((u.frameFlags & 16u) != 0u) {
+        float2 warpCenter = (u.fw > 0 && u.fh > 0)
+            ? float2((float(u.fx) + float(u.fw) * 0.5) / max(float(u.eyeWidth), 1.0),
+                     (float(u.fy) + float(u.fh) * 0.5) / max(float(u.eyeHeight), 1.0))
+            : float2(u.tanLeft / max(u.tanLeft + u.tanRight, 1e-4),
+                     u.tanTop / max(u.tanTop + u.tanBottom, 1e-4));
+        periphUV = float2(warpAxis(srcUV.x, warpCenter.x, 0.85),
+                          warpAxis(srcUV.y, warpCenter.y, 0.85));
+    }
+
     float2 periphTexel = float2(1.0 / max(float(u.eyeWidth), 1.0), 1.0 / max(float(u.eyeHeight), 1.0));
-    float y  = casSampleY(periphY, linSampler, srcUV, periphTexel, 0.45);
-    float cb = periphCb.sample(linSampler, srcUV).r;
-    float cr = periphCr.sample(linSampler, srcUV).r;
+    float y  = casSampleY(periphY, linSampler, periphUV, periphTexel, 0.45);
+    float cb = periphCb.sample(linSampler, periphUV).r;
+    float cr = periphCr.sample(linSampler, periphUV).r;
     float3 rgb = bt709FullToRGB(y, cb, cr);
 
     if (u.fw > 0 && u.fh > 0) {

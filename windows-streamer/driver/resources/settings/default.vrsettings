@@ -15,6 +15,7 @@
     "tcp_only": false,
     "perf_overlay": true,
     "fovea_rgb444": true,
-    "fovea_debug_box": false
+    "fovea_debug_box": false,
+    "fovea_warp": true
   }
 }
