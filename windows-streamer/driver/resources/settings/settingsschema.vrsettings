@@ -56,13 +56,6 @@
         "text": "Draw a highlight border around the lossless RAW fovea region."
       },
       {
-        "name": "/settings/driver_wivrn_pyrowave/perf_overlay",
-        "type": "bool",
-        "control": "toggle",
-        "label": "In-VR Performance HUD",
-        "text": "Display floating FPS, encode latency, and Peripheral vs. Fovea Mbps overlay."
-      },
-      {
         "name": "/settings/driver_wivrn_pyrowave/cpd_nyquist",
         "type": "float",
         "control": "slider",

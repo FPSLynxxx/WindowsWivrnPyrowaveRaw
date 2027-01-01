@@ -100,23 +100,23 @@ if ($Uninstall) {
     & $vrpathreg removedriver $driverDir
 } else {
     $builtDll = Join-Path $scriptDir 'build\driver_wivrn_pyrowave.dll'
-    $builtOverlay = Join-Path $scriptDir 'build\wivrn_pyrowave_settings.exe'
     if (Test-Path $builtDll) { Copy-Item -Force $builtDll (Join-Path $binDir 'driver_wivrn_pyrowave.dll') }
-    if (Test-Path $builtOverlay) { Copy-Item -Force $builtOverlay (Join-Path $binDir 'wivrn_pyrowave_settings.exe') }
     & $vrpathreg adddriver $driverDir
 
-    # Register SteamVR Dashboard Overlay manifest in SteamVR appconfig.json if present
+    # Remove deprecated standalone overlay manifest from appconfig.json if present
     $cfgDir = Find-SteamConfigDir
     if ($cfgDir) {
         $appConfigPath = Join-Path $cfgDir 'appconfig.json'
-        if ((Test-Path $appConfigPath) -and (Test-Path $manifestPath)) {
-            $cfg = Get-Content $appConfigPath -Raw | ConvertFrom-Json
-            $list = @($cfg.manifest_paths)
-            if ($list -notcontains $manifestPath) {
-                $cfg.manifest_paths = $list + $manifestPath
-                $cfg | ConvertTo-Json -Depth 6 | Set-Content -Path $appConfigPath -Encoding UTF8
-                Write-Host "Registered dashboard overlay manifest: $manifestPath"
-            }
+        if (Test-Path $appConfigPath) {
+            try {
+                $cfg = Get-Content $appConfigPath -Raw | ConvertFrom-Json
+                $filtered = @($cfg.manifest_paths | Where-Object { $_ -notlike '*wivrn_pyrowave_settings.vrmanifest' })
+                if ($filtered.Count -ne @($cfg.manifest_paths).Count) {
+                    $cfg.manifest_paths = $filtered
+                    $cfg | ConvertTo-Json -Depth 6 | Set-Content -Path $appConfigPath -Encoding UTF8
+                    Write-Host "Removed deprecated overlay manifest from appconfig.json"
+                }
+            } catch {}
         }
     }
 }

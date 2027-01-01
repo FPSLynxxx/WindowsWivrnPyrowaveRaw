@@ -87,20 +87,3 @@ add_executable(pyrowave_streamer_test
     src/streamer_test.cpp
 )
 target_link_libraries(pyrowave_streamer_test PRIVATE pyrowave_hybrid_core)
-
-# 3. Native SteamVR Dashboard Settings Overlay + Desktop GUI + Perf HUD
-add_executable(wivrn_pyrowave_settings WIN32
-    src/settings_overlay.cpp
-)
-target_include_directories(wivrn_pyrowave_settings PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party"
-)
-target_compile_definitions(wivrn_pyrowave_settings PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
-target_link_libraries(wivrn_pyrowave_settings PRIVATE
-    "${CMAKE_CURRENT_SOURCE_DIR}/third_party/openvr_api.lib"
-    d3d11
-    gdi32
-    user32
-    shell32
-)

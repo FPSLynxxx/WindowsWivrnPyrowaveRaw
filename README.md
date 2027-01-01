@@ -114,7 +114,7 @@ Built via GitHub Actions (`macos-15`, XcodeGen [apple-client/project.yml](apple-
 # Key PyroWave + RAW Fovea Features
 
 - **Bit-Exact Lossless RAW Fovea Core:** Uncompressed `256×256` (configurable `0–1024 px`) fovea patch composited over the PyroWave peripheral with a cosine-feathered border (`16 px` default) and **overwritten fovea core bit reclamation** (re-allocating wavelet bits to the parafoveal ring).
-- **Live Hot-Reload Settings & In-VR Telemetry:** Adjust bitrate, fovea size, feather, RGB 4:4:4, parafoveal warp, debug box, IPD, and FOV live inside the **PyroWave VR** SteamVR Dashboard tab or desktop tray app (`wivrn_pyrowave_settings.exe`), with a live Peripheral vs. RAW Fovea Mbps stacked bar & 60-frame sparkline HUD.
+- **Live Hot-Reload Native SteamVR Settings Tab:** Adjust bitrate, fovea size, feather, RGB 4:4:4, parafoveal warp, debug box, resolution, and refresh rate directly inside **SteamVR → Settings → PyroWave VR** (`settingsschema.vrsettings`, 100% self-contained inside SteamVR with no external settings app).
 - **Ports & Firewall:** `5353/UDP` (mDNS auto-discovery) and `9757/TCP+UDP` (WiVRn / PyroWave stream).
 
 ---

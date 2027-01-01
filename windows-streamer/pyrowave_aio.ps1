@@ -14,7 +14,7 @@
 #>
 param(
     [Parameter(Position = 0)]
-    [ValidateSet("menu", "install", "uninstall", "config", "status", "gui", "restart")]
+    [ValidateSet("menu", "install", "uninstall", "config", "status", "restart")]
     [string]$Action = "menu",
 
     [string]$Resolution = "",
@@ -174,7 +174,7 @@ function Ensure-DefaultConfig {
 }
 
 function Invoke-Install {
-    Write-Host "=== Installing WiVRn PyroWave SteamVR Driver & Overlay ===" -ForegroundColor Cyan
+    Write-Host "=== Installing WiVRn PyroWave SteamVR Driver ===" -ForegroundColor Cyan
 
     $steamVR = Find-SteamVRDir
     if (-not $steamVR) {
@@ -192,9 +192,6 @@ function Invoke-Install {
         if (Test-Path (Join-Path $bd "driver_wivrn_pyrowave.dll")) {
             New-Item -ItemType Directory -Force -Path $BinDir | Out-Null
             Copy-Item -Force (Join-Path $bd "driver_wivrn_pyrowave.dll") $BinDir
-            if (Test-Path (Join-Path $bd "wivrn_pyrowave_settings.exe")) {
-                Copy-Item -Force (Join-Path $bd "wivrn_pyrowave_settings.exe") $BinDir
-            }
             if (Test-Path (Join-Path $bd "libpyrowave-shared-1.dll")) {
                 Copy-Item -Force (Join-Path $bd "libpyrowave-shared-1.dll") $BinDir
             }
@@ -207,23 +204,23 @@ function Invoke-Install {
         exit 1
     }
 
-    # 1. Register SteamVR driver
+    # 1. Register SteamVR driver (native Settings tab loads automatically via settingsschema.vrsettings)
     & $vrpathreg adddriver $DriverDir
     if ($LASTEXITCODE -ne 0) { Write-Host "WARNING: vrpathreg returned $LASTEXITCODE" -ForegroundColor Yellow }
 
-    # 2. Register dashboard overlay manifest in SteamVR appconfig.json
+    # 2. Clean up deprecated standalone overlay manifest from appconfig.json if upgrading
     $steamCfg = Find-SteamConfigDir
-    if ($steamCfg -and (Test-Path $OverlayManifest)) {
+    if ($steamCfg) {
         $appCfgPath = Join-Path $steamCfg "appconfig.json"
         if (Test-Path $appCfgPath) {
-            $appCfg = Get-Content $appCfgPath -Raw | ConvertFrom-Json
-            $paths = @($appCfg.manifest_paths)
-            if ($paths -notcontains $OverlayManifest) {
-                $paths += $OverlayManifest
-                $appCfg.manifest_paths = $paths
-                $appCfg | ConvertTo-Json -Depth 6 | Set-Content -Path $appCfgPath -Encoding UTF8
-                Write-Host "Registered overlay manifest: $OverlayManifest" -ForegroundColor Green
-            }
+            try {
+                $appCfg = Get-Content $appCfgPath -Raw | ConvertFrom-Json
+                $filtered = @($appCfg.manifest_paths | Where-Object { $_ -notlike "*wivrn_pyrowave_settings.vrmanifest" })
+                if ($filtered.Count -ne @($appCfg.manifest_paths).Count) {
+                    $appCfg.manifest_paths = $filtered
+                    $appCfg | ConvertTo-Json -Depth 6 | Set-Content -Path $appCfgPath -Encoding UTF8
+                }
+            } catch {}
         }
     }
 
@@ -243,7 +240,7 @@ function Invoke-Install {
         Write-Host "Note: Run as Administrator once if Windows Firewall blocks port 9757." -ForegroundColor Yellow
     }
 
-    Write-Host "Install complete! Run '.\pyrowave_aio.ps1 restart' to launch SteamVR + Settings GUI." -ForegroundColor Green
+    Write-Host "Install complete! Configure live in SteamVR -> Settings -> PyroWave VR." -ForegroundColor Green
 }
 
 function Invoke-Uninstall {
@@ -340,13 +337,9 @@ function Invoke-Restart {
     Stop-SteamVRProcesses
     $steamVR = Find-SteamVRDir
     if ($steamVR) {
-        Start-Process -FilePath (Join-Path $steamVR "bin\win64\vrstartup.exe")
-        Start-Sleep -Seconds 5
+        Start-Process -FilePath (Join-Path $steamVR "bin\win64\vrmonitor.exe")
     }
-    if (Test-Path $OverlayExe) {
-        Start-Process -FilePath $OverlayExe
-    }
-    Write-Host "SteamVR and PyroWave Settings GUI launched." -ForegroundColor Green
+    Write-Host "SteamVR launched. Open SteamVR -> Settings -> PyroWave VR to adjust settings." -ForegroundColor Green
 }
 
 function Show-Menu {
@@ -355,21 +348,21 @@ function Show-Menu {
         Write-Host "==============================================" -ForegroundColor Cyan
         Write-Host "   WiVRn PyroWave VR — Windows AIO Manager" -ForegroundColor Cyan
         Write-Host "==============================================" -ForegroundColor Cyan
-        Write-Host "  1) Install Driver + Overlay + Firewall"
-        Write-Host "  2) Uninstall Driver + Overlay + Firewall"
-        Write-Host "  3) Open Desktop / VR Settings GUI"
-        Write-Host "  4) View Current Config"
+        Write-Host "  1) Install Driver + Firewall (Native SteamVR Settings Tab)"
+        Write-Host "  2) Uninstall Driver + Firewall"
+        Write-Host "  3) View Current Config"
+        Write-Host "  4) Quick Preset: Steam Frame 2160x2160 (NV12 RAW Fovea)"
         Write-Host "  5) Quick Preset: Vision Pro 3520x2816 (256px RGB 4:4:4 + FFR)"
         Write-Host "  6) Quick Preset: Vision Pro 4224x3392 (Ultra PPD + FFR)"
-        Write-Host "  7) Restart SteamVR + Settings Overlay"
+        Write-Host "  7) Restart SteamVR"
         Write-Host "  8) Status & Diagnostics"
         Write-Host "  0) Exit"
         $choice = Read-Host "`nSelect option"
         switch ($choice) {
             "1" { Invoke-Install }
             "2" { Invoke-Uninstall }
-            "3" { if (Test-Path $OverlayExe) { Start-Process -FilePath $OverlayExe } else { Write-Host "Not installed yet." -ForegroundColor Yellow } }
-            "4" { Invoke-Config }
+            "3" { Invoke-Config }
+            "4" { $script:Resolution = "2160x2160"; $script:Bitrate = 150; $script:FoveaSize = 256; $script:Rgb444 = $false; $script:Warp = $false; Invoke-Config }
             "5" { $script:Resolution = "3520x2816"; $script:Bitrate = 250; $script:FoveaSize = 256; $script:Rgb444 = $true; $script:Warp = $true; Invoke-Config }
             "6" { $script:Resolution = "4224x3392"; $script:Bitrate = 300; $script:FoveaSize = 256; $script:Rgb444 = $true; $script:Warp = $true; Invoke-Config }
             "7" { Invoke-Restart }
@@ -386,6 +379,5 @@ switch ($Action) {
     "config"    { Invoke-Config }
     "status"    { Invoke-Status }
     "restart"   { Invoke-Restart }
-    "gui"       { if (Test-Path $OverlayExe) { Start-Process -FilePath $OverlayExe } else { Write-Host "Overlay not found at $OverlayExe" -ForegroundColor Red } }
     "menu"      { Show-Menu }
 }
