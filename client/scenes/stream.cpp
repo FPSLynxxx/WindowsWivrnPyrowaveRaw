@@ -1363,6 +1363,25 @@ void scenes::stream::setup_reprojection_swapchain(uint32_t swapchain_width, uint
 
 	auto views = system.view_configuration_views(viewconfig);
 
+	uint32_t max_w = swapchain_width;
+	uint32_t max_h = swapchain_height;
+	for (const auto & view: views)
+	{
+		if (view.maxImageRectWidth > 0)
+			max_w = std::min(max_w, view.maxImageRectWidth);
+		if (view.maxImageRectHeight > 0)
+			max_h = std::min(max_h, view.maxImageRectHeight);
+	}
+	if (max_w < swapchain_width or max_h < swapchain_height)
+	{
+		max_w = std::max<uint32_t>(4u, max_w & ~3u);
+		max_h = std::max<uint32_t>(4u, max_h & ~3u);
+		spdlog::warn("Clamping stream swapchain from {}x{} to headset max {}x{}",
+		             swapchain_width, swapchain_height, max_w, max_h);
+		swapchain_width = max_w;
+		swapchain_height = max_h;
+	}
+
 	swapchain = xr::swapchain(
 	        instance,
 	        session,
@@ -1378,11 +1397,6 @@ void scenes::stream::setup_reprojection_swapchain(uint32_t swapchain_width, uint
 	        swapchain.width(),
 	        swapchain.height(),
 	        foveation ? " with eye-tracked foveation" : "");
-	for (auto view: views)
-	{
-		if (swapchain.width() > view.maxImageRectWidth or swapchain.height() > view.maxImageRectHeight)
-			spdlog::warn("Swapchain size larger than maximum {}x{}", view.maxImageRectWidth, view.maxImageRectHeight);
-	}
 
 	spdlog::info("Initializing reprojector");
 	vk::Extent2D extent = {(uint32_t)swapchain.width(), (uint32_t)swapchain.height()};
@@ -1397,11 +1411,26 @@ void scenes::stream::setup_reprojection_swapchain(uint32_t swapchain_width, uint
 
 void scenes::stream::ensure_swapchain(bool cropped, uint32_t width, uint32_t height)
 {
-	if (!swapchain or swapchain.width() < width or swapchain.height() < height or foveation_center.needs_swapchain_recreation(cropped))
+	auto views = system.view_configuration_views(viewconfig);
+	uint32_t clamped_w = width;
+	uint32_t clamped_h = height;
+	for (const auto & view: views)
+	{
+		if (view.maxImageRectWidth > 0)
+			clamped_w = std::min(clamped_w, view.maxImageRectWidth);
+		if (view.maxImageRectHeight > 0)
+			clamped_h = std::min(clamped_h, view.maxImageRectHeight);
+	}
+	if (clamped_w < width)
+		clamped_w = std::max<uint32_t>(4u, clamped_w & ~3u);
+	if (clamped_h < height)
+		clamped_h = std::max<uint32_t>(4u, clamped_h & ~3u);
+
+	if (!swapchain or swapchain.width() < clamped_w or swapchain.height() < clamped_h or foveation_center.needs_swapchain_recreation(cropped))
 	{
 		try
 		{
-			setup_reprojection_swapchain(width, height, foveation_center.use_meta_swapchain(cropped));
+			setup_reprojection_swapchain(clamped_w, clamped_h, foveation_center.use_meta_swapchain(cropped));
 			foveation_center.on_swapchain_recreated(cropped);
 		}
 		catch (std::exception & e)

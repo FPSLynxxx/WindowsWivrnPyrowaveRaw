@@ -29,6 +29,7 @@
 #include <fstream>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -256,7 +257,7 @@ public:
 		pose.qWorldFromDriverRotation = {1.0, 0.0, 0.0, 0.0};
 		pose.qDriverFromHeadRotation = {1.0, 0.0, 0.0, 0.0};
 
-		const auto hp = net_ ? net_->latest_pose() : wivrn_win::HeadsetPose{};
+		auto hp = net_ ? net_->latest_pose() : wivrn_win::HeadsetPose{};
 		pose.vecPosition[0] = hp.pos[0];
 		pose.vecPosition[1] = hp.pos[1];
 		pose.vecPosition[2] = hp.pos[2];
@@ -271,10 +272,15 @@ public:
 			qw = 1.0; qx = qy = qz = 0.0;
 		}
 		pose.qRotation = {qw, qx, qy, qz};
-		submitted_quat_[0] = static_cast<float>(qw);
-		submitted_quat_[1] = static_cast<float>(qx);
-		submitted_quat_[2] = static_cast<float>(qy);
-		submitted_quat_[3] = static_cast<float>(qz);
+		hp.quat[0] = static_cast<float>(qw);
+		hp.quat[1] = static_cast<float>(qx);
+		hp.quat[2] = static_cast<float>(qy);
+		hp.quat[3] = static_cast<float>(qz);
+		{
+			std::lock_guard<std::mutex> lk(submitted_pose_mtx_);
+			submitted_pose_ = hp;
+			has_submitted_pose_ = true;
+		}
 		return pose;
 	}
 
@@ -511,6 +517,8 @@ public:
 					cfg_.ipd_mm = next.ipd_mm;
 					auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
 					vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, cfg_.ipd_mm / 1000.0f);
+					// Force SetDisplayEyeToHead to re-apply strictly after Prop_UserIpdMeters_Float
+					has_last_eye_local_ = false;
 				}
 				if (std::abs(next.fov_deg - cfg_.fov_deg) > 1e-3f)
 				{
@@ -524,12 +532,14 @@ public:
 			{
 				const auto hp = net_->latest_pose();
 				auto props = vr::VRProperties()->TrackedDeviceToPropertyContainer(object_id_);
-				if (vrcft_ && cfg_.vrcft_passthrough)
+				if (vrcft_ && cfg_.vrcft_passthrough && net_->has_eye_gaze())
 					vrcft_->emit_eye_gaze(hp.gaze_left[0], hp.gaze_left[1], hp.gaze_right[0], hp.gaze_right[1]);
+				bool ipd_updated = false;
 				if (hp.ipd_meters > 0.045f && hp.ipd_meters < 0.085f && std::abs(hp.ipd_meters - last_client_ipd_) > 0.0005f)
 				{
 					last_client_ipd_ = hp.ipd_meters;
 					vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserIpdMeters_Float, hp.ipd_meters);
+					ipd_updated = true;
 					drv_log("AutoSync IPD: " + std::to_string(hp.ipd_meters * 1000.0f) + " mm");
 				}
 				// Auto-sync exact per-eye asymmetric FOV tangents into SteamVR projection
@@ -551,12 +561,13 @@ public:
 					}
 				}
 				// Auto-sync exact per-eye EyeToHead 3x4 transforms (IPD + 3D offset + lens canting quaternion)
+				// Strictly after Prop_UserIpdMeters_Float so SteamVR cannot overwrite canted eyeToHead with parallel +/-IPD/2.
 				{
 					const auto eL = net_->eye_local_pose(0);
 					const auto eR = net_->eye_local_pose(1);
 					if (eL.valid && eR.valid)
 					{
-						bool e2h_changed = !has_last_eye_local_;
+						bool e2h_changed = !has_last_eye_local_ || ipd_updated;
 						if (!e2h_changed)
 						{
 							for (int i = 0; i < 3; ++i)
@@ -587,6 +598,8 @@ public:
 								m.m[2][0] = 2.0f * (xz - wy);        m.m[2][1] = 2.0f * (yz + wx);        m.m[2][2] = 1.0f - 2.0f * (xx + yy); m.m[2][3] = ep.pos[2];
 								return m;
 							};
+							if (std::isfinite(eL.pos[2]))
+								vr::VRProperties()->SetFloatProperty(props, vr::Prop_UserHeadToEyeDepthMeters_Float, -eL.pos[2]);
 							vr::VRServerDriverHost()->SetDisplayEyeToHead(object_id_, to_m34(eL), to_m34(eR));
 							drv_log("AutoSync EyeToHead: Lpos=[" + std::to_string(eL.pos[0]) + "," + std::to_string(eL.pos[1]) + "," + std::to_string(eL.pos[2]) +
 							        "] Lq=[" + std::to_string(eL.quat[0]) + "," + std::to_string(eL.quat[1]) + "," + std::to_string(eL.quat[2]) + "," + std::to_string(eL.quat[3]) +
@@ -769,7 +782,13 @@ public:
 				const bool is_bgra = (desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM ||
 				                      desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
 				const bool is_r10g10b10a2 = (desc.Format == DXGI_FORMAT_R10G10B10A2_UNORM);
-				const auto hp = net_->latest_pose();
+				// Freeze the exact pose SteamVR rendered with + one shared display_time across BOTH eyes
+				wivrn_win::HeadsetPose rendered_pose{};
+				{
+					std::lock_guard<std::mutex> lk(submitted_pose_mtx_);
+					rendered_pose = has_submitted_pose_ ? submitted_pose_ : net_->latest_pose();
+				}
+				const int64_t frame_display_time_ns = net_->predict_display_time_ns();
 				const uint64_t fid = frame_counter_++;
 				const uint8_t * base = static_cast<const uint8_t *>(mapped.pData);
 				uint32_t row_pitch = mapped.RowPitch;
@@ -800,35 +819,33 @@ public:
 
 				const auto t_enc0 = std::chrono::steady_clock::now();
 				const bool has_native_fov =
-				        (hp.eye_tangents[0][0] > 0.1f && hp.eye_tangents[1][0] > 0.1f);
+				        (rendered_pose.eye_tangents[0][0] > 0.1f && rendered_pose.eye_tangents[1][0] > 0.1f);
 				uint16_t frame_flags = has_native_fov ? wivrn_win::PYROWAVE_FLAG_NATIVE_FOV : 0u;
 				if (cfg_.fovea_debug_box)
 					frame_flags |= wivrn_win::PYROWAVE_FLAG_FOVEA_DEBUG_BOX;
 
-				// Place fovea at the exact optical axis when client sends default (0.5, 0.5)
-				float gLU = hp.gaze_left[0], gLV = hp.gaze_left[1];
-				float gRU = hp.gaze_right[0], gRV = hp.gaze_right[1];
-				if (std::abs(gLU - 0.5f) < 1e-3f && std::abs(gLV - 0.5f) < 1e-3f)
+				// Place fovea at the exact optical axis when no live eye gaze is available
+				float gLU = rendered_pose.gaze_left[0], gLV = rendered_pose.gaze_left[1];
+				float gRU = rendered_pose.gaze_right[0], gRV = rendered_pose.gaze_right[1];
+				if (!net_->has_eye_gaze())
 				{
-					const float lL = has_native_fov ? hp.eye_tangents[0][0] : 1.73205f;
-					const float lR = has_native_fov ? hp.eye_tangents[0][1] : 1.00000f;
-					const float lT = has_native_fov ? hp.eye_tangents[0][2] : 1.00000f;
-					const float lB = has_native_fov ? hp.eye_tangents[0][3] : 1.19175f;
+					const float lL = has_native_fov ? rendered_pose.eye_tangents[0][0] : 1.73205f;
+					const float lR = has_native_fov ? rendered_pose.eye_tangents[0][1] : 1.00000f;
+					const float lT = has_native_fov ? rendered_pose.eye_tangents[0][2] : 1.00000f;
+					const float lB = has_native_fov ? rendered_pose.eye_tangents[0][3] : 1.19175f;
 					gLU = lL / std::max(lL + lR, 0.1f);
 					gLV = lT / std::max(lT + lB, 0.1f);
-				}
-				if (std::abs(gRU - 0.5f) < 1e-3f && std::abs(gRV - 0.5f) < 1e-3f)
-				{
-					const float rL = has_native_fov ? hp.eye_tangents[1][0] : 1.00000f;
-					const float rR = has_native_fov ? hp.eye_tangents[1][1] : 1.73205f;
-					const float rT = has_native_fov ? hp.eye_tangents[1][2] : 1.00000f;
-					const float rB = has_native_fov ? hp.eye_tangents[1][3] : 1.19175f;
+
+					const float rL = has_native_fov ? rendered_pose.eye_tangents[1][0] : 1.00000f;
+					const float rR = has_native_fov ? rendered_pose.eye_tangents[1][1] : 1.73205f;
+					const float rT = has_native_fov ? rendered_pose.eye_tangents[1][2] : 1.00000f;
+					const float rB = has_native_fov ? rendered_pose.eye_tangents[1][3] : 1.19175f;
 					gRU = rL / std::max(rL + rR, 0.1f);
 					gRV = rT / std::max(rT + rB, 0.1f);
 				}
 
-				// Encode Left & Right eyes in parallel using the exact pose quaternion submitted to SteamVR
-				float frame_quat[4] = {submitted_quat_[0], submitted_quat_[1], submitted_quat_[2], submitted_quat_[3]};
+				// Encode & transmit Left & Right eyes using the exact frozen pose SteamVR rendered with
+				float frame_quat[4] = {rendered_pose.quat[0], rendered_pose.quat[1], rendered_pose.quat[2], rendered_pose.quat[3]};
 				auto futR = std::async(std::launch::async, [&]() {
 					return enc_right_->encode_rgba(
 					        base + size_t(cfg_.eye_width) * 4,
@@ -843,10 +860,10 @@ public:
 				bool okL = enc_left_->encode_rgba(
 				        base, row_pitch, is_bgra, gLU, gLV, wire_left_, frame_flags, frame_quat);
 				if (okL)
-					net_->send_frame(0, fid, wire_left_);
+					net_->send_frame(0, fid, wire_left_, rendered_pose, frame_display_time_ns);
 				bool okR = futR.get();
 				if (okR)
-					net_->send_frame(1, fid, wire_right_);
+					net_->send_frame(1, fid, wire_right_, rendered_pose, frame_display_time_ns);
 				const auto t_enc1 = std::chrono::steady_clock::now();
 
 				// Publish live telemetry to shared memory for the VR Performance Overlay HUD
@@ -894,7 +911,7 @@ public:
 					uint64_t sum = 0;
 					for (uint32_t sy = 0; sy < cfg_.eye_height; sy += 32)
 					{
-						const uint8_t * row = base + size_t(sy) * mapped.RowPitch;
+						const uint8_t * row = base + size_t(sy) * row_pitch;
 						for (uint32_t sx = 0; sx < cfg_.eye_width * 2; sx += 32)
 							sum += row[sx * 4] + row[sx * 4 + 1] + row[sx * 4 + 2];
 					}
@@ -972,7 +989,9 @@ private:
 	std::chrono::steady_clock::time_point last_settings_poll_{};
 	std::chrono::steady_clock::time_point last_status_push_{};
 	std::chrono::steady_clock::time_point last_present_tp_{};
-	float submitted_quat_[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+	std::mutex submitted_pose_mtx_;
+	wivrn_win::HeadsetPose submitted_pose_{};
+	bool has_submitted_pose_ = false;
 	float ema_fps_ = 0.0f;
 	float ema_enc_ms_ = 0.0f;
 	float ema_pres_ms_ = 0.0f;

@@ -32,22 +32,23 @@ std::mutex g_pw_stats_mtx;
 wivrn::pyrowave_decoder::live_stats g_pw_stats{};
 std::chrono::steady_clock::time_point g_pw_last_frame_tp{};
 
+// Exact forward rational warp (display UV -> encoded UV), inverse of encoder's s = se / (1 + k - k*se)
 inline float warp_axis_1d(float u, float c, float k)
 {
-	const float d = u - c;
-	const float ad = std::abs(d);
-	const float max_d = (d >= 0.0f) ? std::max(1.0f - c, 1e-4f) : std::max(c, 1e-4f);
-	const float t = std::min(ad / max_d, 1.0f);
-	// Forward warp maps display coord -> encoded coord (matches Windows encoder inverse warp)
-	const float w = (t * (1.0f + k * (1.0f - t))) / (1.0f + k * 0.0f);
-	// Exact inverse of Windows forward warp: encoded u_enc = c + sign(d) * max_d * (t / (1 + k*(1-t)) * (1+k))?
-	// Windows encoder maps output pixel u_enc -> input pixel u_src via:
-	//   u_src = c + sign(d) * max_d * (t * (1 + k*t) / (1 + k))
-	// Therefore, to unwarp on decode (find u_enc for a given display pixel u_src):
-	//   Solve t_enc * (1 + k * t_enc) / (1 + k) = t_src  =>  k*t^2 + t - t_src*(1+k) = 0
-	const float t_enc = (-1.0f + std::sqrt(1.0f + 4.0f * k * t * (1.0f + k))) / (2.0f * k);
-	(void)w;
-	return std::clamp(c + (d >= 0.0f ? 1.0f : -1.0f) * max_d * t_enc, 0.0f, 1.0f);
+	c = std::clamp(c, 0.05f, 0.95f);
+	if (u < c)
+	{
+		const float s = std::clamp((c - u) / c, 0.0f, 1.0f);
+		const float se = ((1.0f + k) * s) / (1.0f + k * s);
+		return std::clamp(c * (1.0f - se), 0.0f, 1.0f);
+	}
+	else
+	{
+		const float span = 1.0f - c;
+		const float s = std::clamp((u - c) / span, 0.0f, 1.0f);
+		const float se = ((1.0f + k) * s) / (1.0f + k * s);
+		return std::clamp(c + span * se, 0.0f, 1.0f);
+	}
 }
 
 struct pyrowave_blit_handle : public wivrn::decoder::blit_handle

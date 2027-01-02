@@ -209,7 +209,7 @@ bool PyroWaveHybridEncoder::encode_rgba(
 			// Sample center pixel DC color for seamless wavelet zero-detail fill
 			const uint8_t * cp = rgba + size_t(std::min(cy, h - 1)) * row_pitch_bytes + size_t(std::min(cx, w - 1)) * 4;
 			int cr = cp[r_off], cg = cp[g_off], cb = cp[b_off];
-			core_y_dc = clamp_u8((54 * cr + 183 * cg + 18 * cb + 128) >> 8);
+			core_y_dc = clamp_u8((54 * cr + 183 * cg + 19 * cb + 128) >> 8);
 			core_cb_dc = clamp_u8(((-29 * cr - 99 * cg + 128 * cb + 128) >> 8) + 128);
 			core_cr_dc = clamp_u8(((128 * cr - 116 * cg - 12 * cb + 128) >> 8) + 128);
 		}
@@ -267,7 +267,7 @@ bool PyroWaveHybridEncoder::encode_rgba(
 				const float r2 = nx * nx + ny * ny;
 				if (r2 > 0.13f) // r > ~0.36
 				{
-					uint8_t yavg = clamp_u8((54 * r + 183 * g + 18 * b + 128) >> 8);
+					uint8_t yavg = clamp_u8((54 * r + 183 * g + 19 * b + 128) >> 8);
 					dy0[x] = yavg;
 					dy0[x + 1] = yavg;
 					dy1[x] = yavg;
@@ -275,10 +275,10 @@ bool PyroWaveHybridEncoder::encode_rgba(
 				}
 				else
 				{
-					dy0[x]     = clamp_u8((54 * r00 + 183 * g00 + 18 * b00 + 128) >> 8);
-					dy0[x + 1] = clamp_u8((54 * r01 + 183 * g01 + 18 * b01 + 128) >> 8);
-					dy1[x]     = clamp_u8((54 * r10 + 183 * g10 + 18 * b10 + 128) >> 8);
-					dy1[x + 1] = clamp_u8((54 * r11 + 183 * g11 + 18 * b11 + 128) >> 8);
+					dy0[x]     = clamp_u8((54 * r00 + 183 * g00 + 19 * b00 + 128) >> 8);
+					dy0[x + 1] = clamp_u8((54 * r01 + 183 * g01 + 19 * b01 + 128) >> 8);
+					dy1[x]     = clamp_u8((54 * r10 + 183 * g10 + 19 * b10 + 128) >> 8);
+					dy1[x + 1] = clamp_u8((54 * r11 + 183 * g11 + 19 * b11 + 128) >> 8);
 				}
 
 				duv[x]     = clamp_u8(((-29 * r - 99 * g + 128 * b + 128) >> 8) + 128);

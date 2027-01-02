@@ -258,6 +258,7 @@ bool WiVRnProtocolSession::handshake(
 	eye_height_ = eye_height;
 	has_udp_peer_ = false;
 	active_ = false;
+	has_eye_gaze_.store(false);
 
 	sockaddr_in peer{};
 	int plen = sizeof(peer);
@@ -551,6 +552,7 @@ void WiVRnProtocolSession::run_receive_loop(
 							if (e == 0) { cur_pose.gaze_left[0] = u; cur_pose.gaze_left[1] = v; }
 							else        { cur_pose.gaze_right[0] = u; cur_pose.gaze_right[1] = v; }
 						}
+						has_eye_gaze_.store(true);
 					}
 				}
 				else if (dp.device == wivrn::device_id::LEFT_GRIP || dp.device == wivrn::device_id::RIGHT_GRIP)
@@ -724,11 +726,17 @@ void WiVRnProtocolSession::run_receive_loop(
 	active_ = false;
 }
 
+int64_t WiVRnProtocolSession::predict_display_time_ns() const
+{
+	return steady_now_ns() + clock_offset_ns_.load() + 11'000'000;
+}
+
 bool WiVRnProtocolSession::send_video_frame(
         uint8_t stream_idx,
         uint64_t frame_idx,
         std::span<const uint8_t> pyrx_bytes,
-        const HeadsetPose & pose)
+        const HeadsetPose & pose,
+        int64_t display_time_ns)
 {
 	if (!active_.load() || pyrx_bytes.empty())
 		return false;
@@ -738,6 +746,7 @@ bool WiVRnProtocolSession::send_video_frame(
 	const size_t total = pyrx_bytes.size();
 	const uint16_t shard_count = static_cast<uint16_t>((total + kMaxShardBytes - 1) / kMaxShardBytes);
 	const int64_t now_ns = steady_now_ns() + clock_offset_ns_.load();
+	const int64_t frame_display_time = (display_time_ns != 0) ? display_time_ns : (now_ns + 11'000'000);
 
 	// Smooth UDP pacing: avoid 7+ Gbps micro-bursts that overflow Linux's default 212 KB rmem_max on Wi-Fi.
 	// Target ~380 Mbps wire pacing (~29 us per 1380 B shard), capped at 3.8 ms total per eye for 90 Hz headroom.
@@ -760,7 +769,7 @@ bool WiVRnProtocolSession::send_video_frame(
 		if (idx == 0)
 		{
 			wivrn::to_headset::video_stream_data_shard::view_info_t vi{};
-			vi.display_time = now_ns + 11'000'000;
+			vi.display_time = frame_display_time;
 			bool use_cached = false;
 			CachedEyeView cv[2]{};
 			{
@@ -772,7 +781,10 @@ bool WiVRnProtocolSession::send_video_frame(
 					cv[1] = cached_views_[1];
 				}
 			}
-			const float hw = pose.quat[0], hx = pose.quat[1], hy = pose.quat[2], hz = pose.quat[3];
+			float hw = pose.quat[0], hx = pose.quat[1], hy = pose.quat[2], hz = pose.quat[3];
+			const float hlen = std::sqrt(hw * hw + hx * hx + hy * hy + hz * hz);
+			if (hlen > 1e-5f) { hw /= hlen; hx /= hlen; hy /= hlen; hz /= hlen; }
+			else { hw = 1.0f; hx = hy = hz = 0.0f; }
 			for (int e = 0; e < 2; ++e)
 			{
 				// Compose head world pose * head-local eye pose (tr.views[e].pose is in XR_REFERENCE_SPACE_TYPE_VIEW)
@@ -788,10 +800,13 @@ bool WiVRnProtocolSession::send_video_frame(
 				        pose.pos[2] + lz + hw * tz + (hx * ty - hy * tx),
 				};
 
-				const float qx = use_cached ? cv[e].quat[0] : 0.0f;
-				const float qy = use_cached ? cv[e].quat[1] : 0.0f;
-				const float qz = use_cached ? cv[e].quat[2] : 0.0f;
-				const float qw = use_cached ? cv[e].quat[3] : 1.0f;
+				float qx = use_cached ? cv[e].quat[0] : 0.0f;
+				float qy = use_cached ? cv[e].quat[1] : 0.0f;
+				float qz = use_cached ? cv[e].quat[2] : 0.0f;
+				float qw = use_cached ? cv[e].quat[3] : 1.0f;
+				const float qlen = std::sqrt(qx * qx + qy * qy + qz * qz + qw * qw);
+				if (qlen > 1e-5f) { qx /= qlen; qy /= qlen; qz /= qlen; qw /= qlen; }
+				else { qx = qy = qz = 0.0f; qw = 1.0f; }
 				vi.pose[e].orientation = {
 				        hw * qx + hx * qw + hy * qz - hz * qy,
 				        hw * qy - hx * qz + hy * qw + hz * qx,
@@ -884,6 +899,7 @@ bool WiVRnProtocolSession::send_audio(std::span<const uint8_t> pcm_s16le)
 void WiVRnProtocolSession::close()
 {
 	active_ = false;
+	has_eye_gaze_.store(false);
 	tcp_sock_ = ~uintptr_t(0);
 	udp_sock_ = ~uintptr_t(0);
 	has_udp_peer_ = false;

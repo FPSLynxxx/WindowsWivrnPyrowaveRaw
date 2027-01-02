@@ -121,7 +121,16 @@ public:
 
 	/// Fragments and transmits a PYRW/PYRX hybrid frame over UDP (or TCP if tcp_only),
 	/// using either stock WiVRn protocol v2 shards or Apple Vision Pro WVRN shards.
-	bool send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<const uint8_t> frame_bytes);
+	/// `rendered_pose` and `display_time_ns` are frozen by the caller across L/R eyes.
+	bool send_frame(
+	        uint8_t stream_idx,
+	        uint64_t frame_idx,
+	        std::span<const uint8_t> frame_bytes,
+	        const HeadsetPose & rendered_pose,
+	        int64_t display_time_ns = 0);
+
+	/// Estimates a headset-clock display timestamp to freeze once per stereo frame.
+	int64_t predict_display_time_ns() const;
 
 	/// Forwards OpenVR controller haptic vibration to connected WiVRn headset.
 	void send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude);
@@ -134,9 +143,10 @@ public:
 	float rtt_ms() const;
 	float congestion_scale() const;
 
-	/// Live auto-synced headset telemetry (refresh rate, proximity, HMD/L/R battery, eye-to-head canting).
+	/// Live auto-synced headset telemetry (refresh rate, proximity, eye-gaze validity, HMD/L/R battery, eye-to-head canting).
 	float live_refresh_hz() const;
 	bool user_present() const;
+	bool has_eye_gaze() const;
 	BatteryState battery(int idx) const; // 0=HMD, 1=Left, 2=Right
 	EyeLocalPose eye_local_pose(int eye) const; // 0=Left, 1=Right
 
@@ -154,6 +164,7 @@ private:
 	std::atomic<bool> running_{false};
 	std::atomic<bool> connected_{false};
 	std::atomic<bool> is_wivrn_client_{false};
+	std::atomic<bool> avp_has_gaze_{false};
 	std::atomic<bool> audio_enabled_{true};
 	std::atomic<bool> mic_enabled_{true};
 

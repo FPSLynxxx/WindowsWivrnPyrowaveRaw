@@ -128,6 +128,7 @@ void NetTransport::stop()
 	running_ = false;
 	connected_ = false;
 	is_wivrn_client_ = false;
+	avp_has_gaze_ = false;
 	if (mdns_)
 		mdns_->stop();
 	if (audio_cap_)
@@ -290,6 +291,7 @@ void NetTransport::accept_loop()
 		{
 			net_log("Client connected: Apple Vision Pro direct mode");
 			is_wivrn_client_ = false;
+			avp_has_gaze_ = false;
 			connected_ = true;
 
 			// Read incoming HeadsetPose packets (sizeof(HeadsetPose) bytes) until disconnect
@@ -299,10 +301,14 @@ void NetTransport::accept_loop()
 				int got = recv(cs, reinterpret_cast<char *>(&incoming), sizeof(incoming), MSG_WAITALL);
 				if (got != static_cast<int>(sizeof(incoming)))
 					break;
+				// Vision Pro direct mode sends calibrated 2.0 m converged fovea UVs alongside eye_tangents
+				if (incoming.eye_tangents[0][0] > 0.1f && incoming.eye_tangents[1][0] > 0.1f)
+					avp_has_gaze_ = true;
 				std::lock_guard<std::mutex> lock(pose_mtx_);
 				pose_ = incoming;
 			}
 			connected_ = false;
+			avp_has_gaze_ = false;
 			net_log("Apple Vision Pro client disconnected");
 		}
 
@@ -337,6 +343,18 @@ bool NetTransport::user_present() const
 	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->user_present() : true;
 }
 
+bool NetTransport::has_eye_gaze() const
+{
+	if (is_wivrn_client_.load() && wivrn_)
+		return wivrn_->has_eye_gaze();
+	return avp_has_gaze_.load();
+}
+
+int64_t NetTransport::predict_display_time_ns() const
+{
+	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->predict_display_time_ns() : 0;
+}
+
 BatteryState NetTransport::battery(int idx) const
 {
 	return (is_wivrn_client_.load() && wivrn_) ? wivrn_->battery(idx) : BatteryState{};
@@ -365,13 +383,18 @@ std::string NetTransport::peer_ip_string() const
 	return {};
 }
 
-bool NetTransport::send_frame(uint8_t stream_idx, uint64_t frame_idx, std::span<const uint8_t> frame_bytes)
+bool NetTransport::send_frame(
+        uint8_t stream_idx,
+        uint64_t frame_idx,
+        std::span<const uint8_t> frame_bytes,
+        const HeadsetPose & rendered_pose,
+        int64_t display_time_ns)
 {
 	if (!connected_.load() || frame_bytes.empty())
 		return false;
 
 	if (is_wivrn_client_.load() && wivrn_)
-		return wivrn_->send_video_frame(stream_idx, frame_idx, frame_bytes, latest_pose());
+		return wivrn_->send_video_frame(stream_idx, frame_idx, frame_bytes, rendered_pose, display_time_ns);
 
 	std::lock_guard<std::mutex> lock(send_mtx_);
 	const size_t total = frame_bytes.size();

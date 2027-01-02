@@ -54,11 +54,16 @@ public:
 	        std::function<void(std::span<const uint8_t>)> on_mic_pcm = nullptr);
 
 	/// Sends one encoded PYRX eye frame sharded as `wivrn::to_headset::video_stream_data_shard`.
+	/// `rendered_pose` and `display_time_ns` should be frozen once per stereo pair so L/R eyes share identical view_info.
 	bool send_video_frame(
 	        uint8_t stream_idx,
 	        uint64_t frame_idx,
 	        std::span<const uint8_t> pyrx_bytes,
-	        const HeadsetPose & pose);
+	        const HeadsetPose & rendered_pose,
+	        int64_t display_time_ns = 0);
+
+	/// Estimates a headset-clock display timestamp for the current stereo frame.
+	int64_t predict_display_time_ns() const;
 
 	/// Sends controller haptic rumble (`wivrn::to_headset::haptics`) to Left (0) or Right (1) hand.
 	bool send_haptic(int hand, float duration_sec, float frequency_hz, float amplitude);
@@ -73,6 +78,7 @@ public:
 	float congestion_scale() const { return congestion_scale_.load(); }
 	float live_refresh_hz() const { return live_refresh_hz_.load(); }
 	bool user_present() const { return user_present_.load(); }
+	bool has_eye_gaze() const { return has_eye_gaze_.load(); }
 	BatteryState battery(int idx) const
 	{
 		if (idx < 0 || idx > 2)
@@ -114,6 +120,7 @@ private:
 	std::atomic<float> congestion_scale_{1.0f};
 	std::atomic<float> live_refresh_hz_{0.0f};
 	std::atomic<bool> user_present_{true};
+	std::atomic<bool> has_eye_gaze_{false};
 	mutable std::mutex telemetry_mtx_;
 	BatteryState battery_[3]{};
 	struct CachedEyeView

@@ -71,14 +71,23 @@ vec4 sRGB_to_linear_rgba(vec4 x)
 	        x.a);
 }
 
+// Exact forward rational warp (display UV -> encoded UV), inverse of encoder's s = se / (1 + k - k*se)
 float unwarp_axis_1d(float u, float c, float k)
 {
-	float d = u - c;
-	float ad = abs(d);
-	float max_d = (d >= 0.0) ? max(1.0 - c, 1e-4) : max(c, 1e-4);
-	float t = min(ad / max_d, 1.0);
-	float t_enc = (-1.0 + sqrt(1.0 + 4.0 * k * t * (1.0 + k))) / (2.0 * k);
-	return clamp(c + (d >= 0.0 ? 1.0 : -1.0) * max_d * t_enc, 0.0, 1.0);
+	c = clamp(c, 0.05, 0.95);
+	if (u < c)
+	{
+		float s = clamp((c - u) / c, 0.0, 1.0);
+		float se = ((1.0 + k) * s) / (1.0 + k * s);
+		return clamp(c * (1.0 - se), 0.0, 1.0);
+	}
+	else
+	{
+		float span = 1.0 - c;
+		float s = clamp((u - c) / span, 0.0, 1.0);
+		float se = ((1.0 + k) * s) / (1.0 + k * s);
+		return clamp(c + span * se, 0.0, 1.0);
+	}
 }
 
 void main()
